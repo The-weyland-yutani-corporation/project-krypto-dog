@@ -41,10 +41,23 @@
   Limits come from their trusted checkout's workflow frontmatter, not a second
   policy list. The check follows GH-AW's rolling 24-hour run-creation window
   and recorded usage threshold; it is not a hard account-billing cap.
-  Complete native run history and its latest immutable usage cache are required.
-  Missing, malformed, expired or ambiguous evidence fails rather than implying
-  zero usage. Outstanding runs defer further work, including runs older than
-  the credit window. Each workflow is admitted at most once per controller
+  Complete native run history is required, but the latest cache is not a ledger:
+  the pinned producer appends its own run's recorded AIC to a best-effort restored
+  snapshot. Admission reads each run's own immutable cache, verifies its native
+  SHA256, repository/run/head binding and successful capture/write/upload steps,
+  and requires that run's timestamp-bound row. Copied rows cannot replace a
+  missing own-run archive; conflicting copies fail closed. Zero usage requires a
+  complete current-attempt native job inventory matching the trusted pinned lock,
+  with both model jobs (`agent` and `detection`) skipped and no recorded steps.
+  Contradictory model artifacts also block zero-usage proof.
+  A skipped run conclusion, missing artifact, or zero cache row alone is not proof.
+  Cache rows do not identify attempts or account for prior reruns, so reruns remain
+  unprovable. Native inventories, archives, decompression and accumulated cache rows
+  are bounded. Missing, malformed, expired or ambiguous evidence fails rather than
+  implying zero usage. Every window run is rechecked before an allowed result.
+  This verifies complete coverage of native recorded usage, not otherwise
+  unreported billing charges. Outstanding runs defer further work, including runs
+  older than the credit window. Each workflow is admitted at most once per controller
   pass; uncertain reads or dispatches are not replayed in that pass.
   Credit exhaustion leaves work unclaimed and creates no review receipt or
   repair label. A later scheduled pass rechecks admission without clearing a

@@ -254,7 +254,7 @@ describe("durable intake handoffs", () => {
     const fixture = intakeFixture();
     fixture.credits.addRun(1);
     fixture.credits.api.listWorkflowRunArtifacts.mockResolvedValue({ data: { total_count: 0, artifacts: [] } });
-    await expect(intake.runFactoryIntake(fixture)).rejects.toThrow("unique latest-run");
+    await expect(intake.runFactoryIntake(fixture)).rejects.toThrow("unique own-run");
     expect(fixture.dispatch).not.toHaveBeenCalled();
   });
 
