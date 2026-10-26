@@ -133,8 +133,23 @@ function prepare(profile, deps = {}) {
   if (profile === "entropy") fs.rmSync(manifestPath, { force: true });
 
   const version = runner("gh", ["aw", "version"]);
-  if (version.status !== 0 || version.stdout.trim() !== `gh aw version ${GH_AW_VERSION}`) {
-    throw new Error(`MonitorOps requires the installed gh-aw CLI ${GH_AW_VERSION}`);
+  const expected = `gh aw version ${GH_AW_VERSION}`;
+  const stdout = version.stdout.trim();
+  const stderr = version.stderr.trim();
+  // v0.81.6 writes to stderr; either stream is valid, but mixed output is not.
+  const matches = (stdout === expected && stderr === "") ||
+    (stdout === "" && stderr === expected);
+  if (version.status !== 0 || !matches) {
+    // Subprocess output may contain credentials. Report only its shape and size.
+    const summarize = (output) => output === "" ? "empty"
+      : output === expected ? "expected banner"
+        : `unexpected output (${Buffer.byteLength(output)} bytes)`;
+    const reason = version.status === 0 ? "version mismatch" : "invocation failed";
+    const exitCode = Number.isSafeInteger(version.status) ? version.status : "unavailable";
+    throw new Error(
+      `gh aw version ${reason} (exit code ${exitCode}; stdout=${summarize(stdout)}; ` +
+      `stderr=${summarize(stderr)}); MonitorOps requires the installed gh-aw CLI ${GH_AW_VERSION}`,
+    );
   }
 
   const healthMain = deps.healthMain || health.main;

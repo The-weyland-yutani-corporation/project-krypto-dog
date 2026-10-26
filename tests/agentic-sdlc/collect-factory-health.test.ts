@@ -126,6 +126,7 @@ const policy = JSON.parse(
 );
 
 const workflowsDir = path.join(root, ".github", "workflows");
+const pinnedVersionBanner = "gh aw version v0.81.6";
 
 /**
  * Build a fake runner that answers gh commands from fixture data. Any command
@@ -134,6 +135,7 @@ const workflowsDir = path.join(root, ".github", "workflows");
  * hash is read from.
  */
 function fakeRunner(overrides: {
+  version?: ReturnType<Runner>;
   status?: unknown;
   logs?: unknown;
   auxRuns?: Record<string, unknown[]>;
@@ -150,7 +152,8 @@ function fakeRunner(overrides: {
     expect(command).toBe("gh");
     const joined = args.join(" ");
     if (joined === "aw version") {
-      return { status: 0, stdout: `gh aw version ${preparation.GH_AW_VERSION}\n`, stderr: "" };
+      // v0.81.6's cmd/gh-aw/main.go writes its version banner to stderr.
+      return overrides.version ?? { status: 0, stdout: "", stderr: `${pinnedVersionBanner}\n` };
     }
     if (joined.includes("aw status")) return json(overrides.status ?? fixtures.status);
     if (joined.includes("aw logs")) return json(overrides.logs ?? fixtures.logsGovernance);
@@ -762,7 +765,7 @@ describe("MonitorOps trusted pre-agent preparation", () => {
   }
 
   it.each(["daily", "governance", "entropy"])(
-    "collects and validates %s without invoking an agent shell",
+    "collects and validates %s with the pinned v0.81.6 stderr banner",
     (profile) => {
       const runner = jest.fn(fakeRunner());
       expect(prepare(profile, { runner })).toBe(0);
@@ -796,14 +799,110 @@ describe("MonitorOps trusted pre-agent preparation", () => {
     },
   );
 
-  it.each([
-    { status: 1, stdout: "", stderr: "extension missing" },
-    { status: 0, stdout: "gh aw version v0.80.0", stderr: "" },
-  ])("requires the installed pinned CLI before collection: %j", (version) => {
-    const healthMain = jest.fn();
-    expect(prepare("daily", { runner: () => version, healthMain })).toBe(1);
-    expect(healthMain).not.toHaveBeenCalled();
-    expect(errors).toHaveBeenCalledWith(expect.stringContaining(preparation.GH_AW_VERSION));
+  describe.each(["daily", "governance", "entropy"])("%s version preflight", (profile) => {
+    it.each(["stdout", "stderr"] as const)(
+      "accepts one exact %s banner with surrounding whitespace",
+      (stream) => {
+        const version = { status: 0, stdout: " \t\r\n", stderr: " \t\r\n" };
+        version[stream] = ` \t${pinnedVersionBanner}\r\n`;
+        expect(prepare(profile, { runner: fakeRunner({ version }) })).toBe(0);
+        expect(readOutput("factory-health.json").mode).toBe(
+          profile === "daily" ? "daily" : "governance",
+        );
+        if (profile === "entropy") {
+          expect(readOutput("entropy-manifest.json").summary).toHaveProperty("shouldReport");
+        }
+        expect(errors).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { name: "empty output", status: 0, stdout: "", stderr: "" },
+      { name: "whitespace only", status: 0, stdout: " \r\n", stderr: "\t" },
+      { name: "wrong stdout version", status: 0, stdout: "gh aw version v0.80.0", stderr: "" },
+      { name: "wrong stderr version", status: 0, stdout: "", stderr: "gh aw version v0.80.0" },
+      { name: "bare version", status: 0, stdout: "", stderr: "v0.81.6" },
+      { name: "version substring", status: 0, stdout: `${pinnedVersionBanner}0`, stderr: "" },
+      { name: "stdout prerelease", status: 0, stdout: `${pinnedVersionBanner}-rc.1`, stderr: "" },
+      { name: "stderr prerelease", status: 0, stdout: "", stderr: `${pinnedVersionBanner}-rc.1` },
+      { name: "build metadata", status: 0, stdout: "", stderr: `${pinnedVersionBanner}+build` },
+      { name: "prefix garbage", status: 0, stdout: `not ${pinnedVersionBanner}`, stderr: "" },
+      { name: "suffix garbage", status: 0, stdout: "", stderr: `${pinnedVersionBanner}\nwarning` },
+      { name: "stdout garbage", status: 0, stdout: "warning", stderr: pinnedVersionBanner },
+      { name: "stderr garbage", status: 0, stdout: pinnedVersionBanner, stderr: "warning" },
+      {
+        name: "conflicting stderr version",
+        status: 0, stdout: pinnedVersionBanner, stderr: "gh aw version v0.80.0",
+      },
+      {
+        name: "conflicting stdout version",
+        status: 0, stdout: "gh aw version v0.80.0", stderr: pinnedVersionBanner,
+      },
+      { name: "duplicate streams", status: 0, stdout: pinnedVersionBanner, stderr: pinnedVersionBanner },
+      { name: "split banner", status: 0, stdout: "gh aw version ", stderr: "v0.81.6" },
+      {
+        name: "repeated banner",
+        status: 0, stdout: "", stderr: `${pinnedVersionBanner}\n${pinnedVersionBanner}`,
+      },
+      {
+        name: "mixed versions in one stream",
+        status: 0, stdout: `${pinnedVersionBanner}\ngh aw version v0.80.0`, stderr: "",
+      },
+      { name: "missing extension", status: 1, stdout: "", stderr: "extension missing" },
+      { name: "spawn failure", status: 1, stdout: "", stderr: "spawnSync gh ENOENT" },
+      { name: "failed stdout banner", status: 1, stdout: pinnedVersionBanner, stderr: "" },
+      { name: "failed stderr banner", status: 23, stdout: "", stderr: pinnedVersionBanner },
+    ])("rejects $name before any collector runs", (version) => {
+      fs.writeFileSync(path.join(tmpDir, "factory-health.json"), "stale snapshot");
+      if (profile === "entropy") {
+        fs.writeFileSync(path.join(tmpDir, "entropy-manifest.json"), "stale manifest");
+      }
+      const runner = jest.fn(fakeRunner({ version }));
+      const healthMain = jest.fn();
+      const entropyMain = jest.fn();
+      expect(prepare(profile, { runner, healthMain, entropyMain })).toBe(1);
+      expect(runner.mock.calls).toEqual([["gh", ["aw", "version"]]]);
+      expect(healthMain).not.toHaveBeenCalled();
+      expect(entropyMain).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(tmpDir, "factory-health.json"))).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, "entropy-manifest.json"))).toBe(false);
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining(preparation.GH_AW_VERSION));
+      const reason = version.status === 0 ? "version mismatch" : "invocation failed";
+      expect(errors).toHaveBeenCalledWith(
+        expect.stringContaining(`gh aw version ${reason} (exit code ${version.status};`),
+      );
+    });
+
+    it.each([0, 1])(
+      "bounds diagnostics and never echoes subprocess content for exit code %s",
+      (status) => {
+        const sensitive = "GH_TOKEN=synthetic-do-not-log\n::error::untrusted\u001b[31m";
+        const version = {
+          status,
+          stdout: `${pinnedVersionBanner}\n${sensitive}`,
+          stderr: sensitive.repeat(10_000),
+        };
+        const healthMain = jest.fn();
+        const entropyMain = jest.fn();
+        expect(prepare(profile, {
+          runner: fakeRunner({ version }), healthMain, entropyMain,
+        })).toBe(1);
+        expect(healthMain).not.toHaveBeenCalled();
+        expect(entropyMain).not.toHaveBeenCalled();
+        expect(errors).toHaveBeenCalledTimes(1);
+        const diagnostic = errors.mock.calls[0][0] as string;
+        expect(diagnostic.length).toBeLessThanOrEqual(300);
+        expect(diagnostic).toContain(`exit code ${status}`);
+        expect(diagnostic).toContain(
+          `stdout=unexpected output (${Buffer.byteLength(version.stdout)} bytes)`,
+        );
+        expect(diagnostic).toContain(
+          `stderr=unexpected output (${Buffer.byteLength(version.stderr)} bytes)`,
+        );
+        expect(diagnostic).not.toMatch(/GH_TOKEN|synthetic-do-not-log|::error::|\u001b/);
+      },
+    );
   });
 
   it("does not reuse a stale snapshot when a collector returns success without writing", () => {
