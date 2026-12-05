@@ -34,6 +34,12 @@ param opsIdentityPrincipalId string
 @maxValue(146000)
 param immutabilityRetentionDays int = 35
 
+@description('Subnet resource ID for the Blob Storage Private Endpoint.')
+param privateEndpointsSubnetId string
+
+@description('Private DNS Zone resource ID for privatelink.blob.core.windows.net.')
+param blobPrivateDnsZoneId string
+
 @description('Tags applied to the storage account.')
 param tags object = {}
 
@@ -49,12 +55,49 @@ resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     minimumTlsVersion: 'TLS1_2'
     allowBlobPublicAccess: false
     allowSharedKeyAccess: false
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: 'Disabled'
     accessTier: 'Cool'
     networkAcls: {
       defaultAction: 'Allow'
       bypass: 'AzureServices'
     }
+  }
+}
+
+resource blobPrivateEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
+  name: 'pe-${storageAccountName}-blob'
+  location: location
+  tags: tags
+  properties: {
+    subnet: {
+      id: privateEndpointsSubnetId
+    }
+    privateLinkServiceConnections: [
+      {
+        name: 'plsc-${storageAccountName}-blob'
+        properties: {
+          privateLinkServiceId: storageAccount.id
+          groupIds: [
+            'blob'
+          ]
+        }
+      }
+    ]
+  }
+}
+
+resource blobPrivateDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
+  parent: blobPrivateEndpoint
+  name: 'default'
+  properties: {
+    privateDnsZoneConfigs: [
+      {
+        name: 'privatelink-blob-core-windows-net'
+        properties: {
+          privateDnsZoneId: blobPrivateDnsZoneId
+        }
+      }
+    ]
   }
 }
 
@@ -190,3 +233,4 @@ output primaryBlobEndpoint string = storageAccount.properties.primaryEndpoints.b
 // container name (no separator) yields exactly one slash between them.
 output evidenceContainerUrl string = '${storageAccount.properties.primaryEndpoints.blob}${evidenceContainer.name}'
 output immutabilityRetentionDays int = immutabilityRetentionDays
+output blobPrivateEndpointId string = blobPrivateEndpoint.id

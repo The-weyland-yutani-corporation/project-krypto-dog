@@ -62,8 +62,16 @@ function job(operation = "migrate-init") {
     { name: "AZURE_CLIENT_ID", value: config.opsIdentityClientId },
     { name: "EVIDENCE_CONTAINER_URL", value: config.evidenceContainerUrl },
     { name: "DIRECT_URL", secretRef: "direct-url" },
+    { name: "EVIDENCE_SIGNING_PRIVATE_KEY", secretRef: "evidence-signing-private-key" },
   ];
-  const secrets = [{ name: "direct-url", keyVaultUrl: config.directUrlSecretUri, identity }];
+  const secrets = [
+    { name: "direct-url", keyVaultUrl: config.directUrlSecretUri, identity },
+    {
+      name: "evidence-signing-private-key",
+      keyVaultUrl: config.directUrlSecretUri.replace(/direct-url$/, "evidence-signing-key"),
+      identity,
+    },
+  ];
   if (operation === "migrate-init") {
     env.push(
       { name: "DATABASE_URL", secretRef: "database-url" },

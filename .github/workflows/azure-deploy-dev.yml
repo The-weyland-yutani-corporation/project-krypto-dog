@@ -46,6 +46,7 @@ permissions:
 env:
   DEV_RESOURCE_GROUP_NAME: ${{ vars.DEV_RESOURCE_GROUP_NAME }}
   DEV_IDENTITY_NAME: ${{ vars.DEV_IDENTITY_NAME }}
+  EVIDENCE_SIGNING_PUBLIC_KEY: ${{ vars.EVIDENCE_SIGNING_PUBLIC_KEY_DEV }}
   OPS_JOB_TIMEOUT_SECONDS: "1800"
   SCHEDULE_OBSERVATION_TIMEOUT_SECONDS: "4800"
   DEV_WEB_APP_NAME: ca-dev-web
@@ -217,6 +218,7 @@ jobs:
       - name: What-if infra/environment.bicep
         env:
           POSTGRES_ADMIN_PASSWORD_DEV: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          EVIDENCE_SIGNING_PRIVATE_KEY_DEV: ${{ secrets.EVIDENCE_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           az deployment group what-if \
@@ -234,6 +236,7 @@ jobs:
         id: deploy
         env:
           POSTGRES_ADMIN_PASSWORD_DEV: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          EVIDENCE_SIGNING_PRIVATE_KEY_DEV: ${{ secrets.EVIDENCE_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           az deployment group create \

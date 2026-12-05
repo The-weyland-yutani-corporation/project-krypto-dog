@@ -53,6 +53,9 @@ param containerAppsSubnetPrefix string = '10.20.0.0/27'
 @description('PostgreSQL delegated subnet address prefix (/27).')
 param postgresSubnetPrefix string = '10.20.0.32/27'
 
+@description('Private endpoints subnet address prefix (/27) for Key Vault and evidence Blob Storage.')
+param privateEndpointsSubnetPrefix string = '10.20.0.64/27'
+
 @description('PostgreSQL administrator login name.')
 param postgresAdministratorLogin string = 'krypto_owner'
 
@@ -76,6 +79,10 @@ param bootstrapDatabaseAccessMode string = 'none'
 
 @secure()
 param bootstrapDirectUrl string = ''
+
+@description('Base64-encoded Ed25519 PKCS#8 DER private key for ops-job evidence envelope signing. Supplied at deploy time; never committed.')
+@secure()
+param evidenceSigningPrivateKey string
 
 @description('PostgreSQL compute SKU name.')
 param postgresSkuName string = 'Standard_B1ms'
@@ -122,6 +129,7 @@ module network 'modules/network.bicep' = {
     vnetAddressPrefix: vnetAddressPrefix
     containerAppsSubnetPrefix: containerAppsSubnetPrefix
     postgresSubnetPrefix: postgresSubnetPrefix
+    privateEndpointsSubnetPrefix: privateEndpointsSubnetPrefix
     tags: envTags
   }
 }
@@ -204,6 +212,8 @@ module keyVault 'modules/key-vault.bicep' = {
     enablePurgeProtection: isProd
     softDeleteRetentionInDays: 90
     enableDeleteLock: isProd
+    privateEndpointsSubnetId: network.outputs.privateEndpointsSubnetId
+    privateDnsZoneId: network.outputs.keyVaultPrivateDnsZoneId
     tags: envTags
   }
 }
@@ -233,6 +243,15 @@ module bootstrapDatabaseAccess 'modules/ops-database-access.bicep' = if (bootstr
   ]
 }
 
+module opsEvidenceSigning 'modules/ops-evidence-signing.bicep' = {
+  name: 'ops-evidence-signing'
+  params: {
+    keyVaultName: keyVault.outputs.vaultName
+    opsIdentityPrincipalId: identities.outputs.opsIdentityPrincipalId
+    evidenceSigningPrivateKey: evidenceSigningPrivateKey
+  }
+}
+
 module evidenceStorage 'modules/storage.bicep' = {
   name: 'evidence-storage'
   params: {
@@ -242,6 +261,8 @@ module evidenceStorage 'modules/storage.bicep' = {
     evidenceReaderPrincipalIds: evidenceReaderPrincipalIds
     opsIdentityPrincipalId: identities.outputs.opsIdentityPrincipalId
     immutabilityRetentionDays: evidenceImmutabilityRetentionDays
+    privateEndpointsSubnetId: network.outputs.privateEndpointsSubnetId
+    blobPrivateDnsZoneId: network.outputs.blobPrivateDnsZoneId
     tags: envTags
   }
 }

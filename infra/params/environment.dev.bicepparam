@@ -38,9 +38,11 @@ param evidenceReaderPrincipalIds = [
 param vnetAddressPrefix = '10.20.0.0/24'
 param containerAppsSubnetPrefix = '10.20.0.0/27'
 param postgresSubnetPrefix = '10.20.0.32/27'
+param privateEndpointsSubnetPrefix = '10.20.0.64/27'
 
 param postgresAdministratorLogin = 'krypto_owner'
 param postgresAdministratorLoginPassword = readEnvironmentVariable('POSTGRES_ADMIN_PASSWORD_DEV')
+param evidenceSigningPrivateKey = readEnvironmentVariable('EVIDENCE_SIGNING_PRIVATE_KEY_DEV')
 param postgresSkuName = 'Standard_D2ds_v5'
 param postgresSkuTier = 'GeneralPurpose'
 param postgresStorageSizeGB = 32

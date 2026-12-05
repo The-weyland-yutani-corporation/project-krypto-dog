@@ -994,7 +994,11 @@ describe("MonitorOps trusted pre-agent preparation", () => {
           },
         ],
         summary: { total_runs: 1 },
-        continuation: { before_run_id: 499, message: "Count limit reached." },
+        continuation: {
+          before_run_id: 499,
+          end_date: inWindow,
+          message: "Count limit reached.",
+        },
       },
       {
         runs: [
@@ -1032,6 +1036,7 @@ describe("MonitorOps trusted pre-agent preparation", () => {
     expect(seenArgs[0]).not.toContain("--before-run-id");
     expect(seenArgs[1]).toContain("--before-run-id");
     expect(seenArgs[1][seenArgs[1].indexOf("--before-run-id") + 1]).toBe("499");
+    expect(seenArgs[1][seenArgs[1].indexOf("--end-date") + 1]).toBe(inWindow);
     const snapshot = readOutput("factory-health.json") as {
       workflows: Array<{ id: string; usage: { runs: number } }>;
     };

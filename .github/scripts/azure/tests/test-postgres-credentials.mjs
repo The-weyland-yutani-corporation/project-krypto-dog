@@ -94,10 +94,16 @@ assert.equal(parameters.jobIdentityId.value, "[parameters('opsIdentityId')]");
 assert.equal(parameters.imageDigestRef.value,
   "[format('{0}/{1}@{2}', parameters('registryLoginServer'), parameters('imageRepository'), parameters('opsImageDigest'))]");
 assert.equal(parameters.tags.value["krypto-bootstrap-owner"], "[parameters('owner')]");
-assert.deepEqual(parameters.keyVaultSecretEnv.value, [{
-  name: "DIRECT_URL",
-  keyVaultUrl: "[reference(resourceId('Microsoft.KeyVault/vaults/secrets', parameters('keyVaultName'), 'direct-url'), '2024-11-01').secretUri]",
-}]);
+assert.deepEqual(parameters.keyVaultSecretEnv.value, [
+  {
+    name: "DIRECT_URL",
+    keyVaultUrl: "[reference(resourceId('Microsoft.KeyVault/vaults/secrets', parameters('keyVaultName'), 'direct-url'), '2024-11-01').secretUri]",
+  },
+  {
+    name: "EVIDENCE_SIGNING_PRIVATE_KEY",
+    keyVaultUrl: "[reference(resourceId('Microsoft.KeyVault/vaults/secrets', parameters('keyVaultName'), 'evidence-signing-key'), '2024-11-01').secretUri]",
+  },
+]);
 assert.deepEqual(Object.fromEntries(parameters.nonSecretEnv.value.map(({ name, value }) => [name, value])), {
   ENVIRONMENT_NAME: "prod", RELEASE_SHA: "[parameters('releaseSha')]",
   OPERATION: "database-inspection", OPS_IMAGE_DIGEST: "[parameters('opsImageDigest')]",

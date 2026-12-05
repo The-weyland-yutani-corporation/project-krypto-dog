@@ -265,6 +265,11 @@ resource directUrlSecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' existing
   name: 'direct-url'
 }
 
+resource evidenceSigningKeySecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' existing = {
+  parent: keyVault
+  name: 'evidence-signing-key'
+}
+
 resource cronSecretSecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = {
   parent: keyVault
   name: 'cron-secret'
@@ -653,6 +658,7 @@ module migrateInitJob 'modules/container-app-job.bicep' = {
       // this job, never to preflight/verified-backup/target-smoke/
       // activation-check.
       { name: 'AZURE_RUNTIME_LOGIN_PASSWORD', keyVaultUrl: runtimeDatabasePasswordSecret.properties.secretUri }
+      { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: envTags
   }
@@ -688,6 +694,7 @@ module preflightJob 'modules/container-app-job.bicep' = {
     keyVaultSecretEnv: [
       { name: 'DATABASE_URL', keyVaultUrl: databaseUrlSecret.properties.secretUri }
       { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: envTags
   }
@@ -722,6 +729,7 @@ module verifiedBackupJob 'modules/container-app-job.bicep' = {
     keyVaultSecretEnv: [
       { name: 'DATABASE_URL', keyVaultUrl: databaseUrlSecret.properties.secretUri }
       { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: envTags
   }
@@ -775,6 +783,7 @@ module targetSmokeJob 'modules/container-app-job.bicep' = {
       { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
       { name: 'POSTHOG_API_KEY', keyVaultUrl: posthogApiKeySecret.properties.secretUri }
       { name: 'DEPLOYMENT_APPROVAL_SECRET', keyVaultUrl: deploymentApprovalSecretSecret.properties.secretUri }
+      { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: envTags
   }
@@ -815,6 +824,7 @@ module activationCheckJob 'modules/container-app-job.bicep' = {
       { name: 'CRON_SECRET', keyVaultUrl: cronSecretSecret.properties.secretUri }
       { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
       { name: 'DEPLOYMENT_APPROVAL_SECRET', keyVaultUrl: deploymentApprovalSecretSecret.properties.secretUri }
+      { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: envTags
   }

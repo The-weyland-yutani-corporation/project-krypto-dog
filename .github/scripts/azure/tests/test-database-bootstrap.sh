@@ -65,8 +65,18 @@ function definition() {
       OPS_IMAGE_DIGEST: config.imageDigest,
     } : {}),
   }).map(([name, value]) => ({ name, value }));
-  const secrets = [{ name: "direct-url", keyVaultUrl: config.directUrlSecretUri, identity }];
-  env.push({ name: "DIRECT_URL", secretRef: "direct-url" });
+  const secrets = [
+    { name: "direct-url", keyVaultUrl: config.directUrlSecretUri, identity },
+    {
+      name: "evidence-signing-private-key",
+      keyVaultUrl: config.directUrlSecretUri.replace(/direct-url$/, "evidence-signing-key"),
+      identity,
+    },
+  ];
+  env.push(
+    { name: "DIRECT_URL", secretRef: "direct-url" },
+    { name: "EVIDENCE_SIGNING_PRIVATE_KEY", secretRef: "evidence-signing-private-key" },
+  );
   if (!temporary) {
     env.push(
       { name: "DATABASE_URL", secretRef: "database-url" },
@@ -130,7 +140,13 @@ else if (matches("role assignment list")) output(state.scenario === "missing-acc
 }]);
 else if (matches("postgres flexible-server show")) output(config.databaseHost);
 else if (matches("acr show")) output(config.registryLoginServer);
-else if (matches("storage account show")) output(config.evidenceContainerUrl.replace(/evidence$/, ""));
+else if (matches("storage account show")) {
+  output(
+    argument("--query") === "publicNetworkAccess"
+      ? "Enabled"
+      : config.evidenceContainerUrl.replace(/evidence$/, ""),
+  );
+}
 else if (matches("containerapp env show")) output({
   id: config.containerAppsEnvironmentId, location: "westus3",
 });

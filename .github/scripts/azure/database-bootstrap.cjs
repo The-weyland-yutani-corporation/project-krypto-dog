@@ -180,6 +180,10 @@ function validateInspectionJob(definition, input, mode = "inspect", owner) {
   }
   const secretBindings = {
     DIRECT_URL: { name: "direct-url", uri: config.directUrlSecretUri },
+    EVIDENCE_SIGNING_PRIVATE_KEY: {
+      name: "evidence-signing-private-key",
+      uri: config.directUrlSecretUri.replace(/direct-url$/, "evidence-signing-key"),
+    },
     ...(operation === "migrate-init" ? {
       DATABASE_URL: {
         name: "database-url", uri: config.directUrlSecretUri.replace(/direct-url$/, "database-url"),

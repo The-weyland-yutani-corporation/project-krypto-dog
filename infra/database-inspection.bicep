@@ -26,6 +26,11 @@ resource directUrlSecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' existing
   name: 'direct-url'
 }
 
+resource evidenceSigningKeySecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' existing = {
+  parent: keyVault
+  name: 'evidence-signing-key'
+}
+
 module inspection 'modules/container-app-job.bicep' = {
   name: 'database-inspection-job'
   params: {
@@ -59,6 +64,7 @@ module inspection 'modules/container-app-job.bicep' = {
     ]
     keyVaultSecretEnv: [
       { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: {
       project: 'project-krypto'
