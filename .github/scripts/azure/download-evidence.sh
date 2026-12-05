@@ -156,10 +156,10 @@ expected_ops_container_name() {
     verified-backup)
       printf 'caj-%s-verified-backup' "${environment_name}"
       ;;
-    target-smoke)
+    target-smoke|production-verification)
       printf 'caj-%s-target-smoke' "${environment_name}"
       ;;
-    activation-check|deployment-admission|production-verification)
+    activation-check|deployment-admission)
       printf 'caj-%s-activation-check' "${environment_name}"
       ;;
     *)

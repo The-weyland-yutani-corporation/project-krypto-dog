@@ -82,6 +82,16 @@ if [ "${1:-}" = "rest" ]; then
     echo "BadRequest: SEM0100 Failed to resolve table or column expression named ContainerAppConsoleLogs_CL" >&2
     exit 1
   fi
+  if [ -n "${FAKE_REST_QUERY_CAPTURE:-}" ]; then
+    shift 1
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--body" ]; then
+        cp "${2#@}" "${FAKE_REST_QUERY_CAPTURE}"
+        break
+      fi
+      shift 1
+    done
+  fi
   cat "${FAKE_REST_RESPONSE}"
   exit 0
 fi
@@ -228,5 +238,38 @@ if grep -q "storage blob download-batch" "${FAKE_AZ_LOG}"; then
   echo "Failed storage metadata lookup must never degrade to blob download-batch." >&2
   exit 1
 fi
+
+# Case 7: production-verification queries caj-prod-target-smoke (not activation-check).
+prefix7="prod/${release_sha}/production-verification/run7-a1-pv"
+export FAKE_AZ_LOG="${tmpdir}/case7.log"
+export FAKE_PNA="Disabled"
+export FAKE_REST_MODE="ok"
+export FAKE_REST_COUNTER="${tmpdir}/case7.count"
+export FAKE_REST_RESPONSE="${tmpdir}/case7.json"
+export FAKE_REST_QUERY_CAPTURE="${tmpdir}/case7.query.json"
+export PROD_RESOURCE_GROUP_NAME="rg-krypto-prod"
+node --input-type=module -e '
+import { writeFileSync } from "node:fs";
+const [out, prefix, sha, c1, c2] = process.argv.slice(1);
+writeFileSync(out, JSON.stringify({
+  tables: [{
+    name: "PrimaryResult",
+    columns: [{ name: "TimeGenerated", type: "datetime" }, { name: "Log_s", type: "string" }],
+    rows: [
+      ["2026-12-05T00:00:01Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 1/2 ${c1}`],
+      ["2026-12-05T00:00:02Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 2/2 ${c2}`],
+    ],
+  }],
+}));
+' "${FAKE_REST_RESPONSE}" "${prefix7}" "${report_sha}" "${chunk1}" "${chunk2}"
+bash "${download_script}" \
+  --container-url "https://stkryptoprod02evid.blob.core.windows.net/evidence" \
+  --environment-name prod \
+  --release-sha "${release_sha}" \
+  --operation production-verification \
+  --job-execution-id run7-a1-pv \
+  --destination "${tmpdir}/out7"
+test "$(cat "${tmpdir}/out7/${prefix7}/report.json")" = "${report_json}"
+grep -q 'ContainerName_s == \\"caj-prod-target-smoke\\"' "${FAKE_REST_QUERY_CAPTURE}"
 
 echo "PASS: download-evidence.sh public and private Log Analytics readback self-tests passed."
