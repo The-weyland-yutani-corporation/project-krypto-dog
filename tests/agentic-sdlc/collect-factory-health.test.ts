@@ -158,6 +158,7 @@ function fakeRunner(overrides: {
     if (joined.includes("aw status")) return json(overrides.status ?? fixtures.status);
     if (joined.includes("aw logs")) {
       expect(args).toContain("--exclude-staged");
+      expect(args).toContain("--timeout");
       expect(args).not.toContain("--no-staged");
       return json(overrides.logs ?? fixtures.logsGovernance);
     }

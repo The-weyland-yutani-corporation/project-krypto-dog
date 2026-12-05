@@ -1278,6 +1278,8 @@ function ghUsage(runner, inventory, window, outputDir) {
       endFlag,
       "--count",
       "200",
+      "--timeout",
+      "5",
       "--exclude-staged",
       "--output",
       outputDir,
