@@ -979,6 +979,66 @@ describe("MonitorOps trusted pre-agent preparation", () => {
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("incomplete collection"));
   });
 
+  it("follows bounded decreasing before_run_id continuations and merges deduplicated runs", () => {
+    const successful = fakeRunner();
+    const inWindow = new Date(Date.parse(fixtures.now) - 3_600_000).toISOString();
+    const pages = [
+      {
+        runs: [
+          {
+            database_id: 500,
+            workflow_path: ".github/workflows/daily-repo-status.lock.yml",
+            conclusion: "success",
+            created_at: inWindow,
+            aic: 10,
+          },
+        ],
+        summary: { total_runs: 1 },
+        continuation: { before_run_id: 499, message: "Count limit reached." },
+      },
+      {
+        runs: [
+          {
+            database_id: 500,
+            workflow_path: ".github/workflows/daily-repo-status.lock.yml",
+            conclusion: "success",
+            created_at: inWindow,
+            aic: 10,
+          },
+          {
+            database_id: 400,
+            workflow_path: ".github/workflows/daily-repo-status.lock.yml",
+            conclusion: "success",
+            created_at: inWindow,
+            aic: 5,
+          },
+        ],
+        summary: { total_runs: 2 },
+        continuation: null,
+      },
+    ];
+    let logCalls = 0;
+    const seenArgs: string[][] = [];
+    const runner: Runner = (command, args) => {
+      if (args.join(" ").startsWith("aw logs")) {
+        seenArgs.push(args);
+        const page = pages[logCalls++];
+        return { status: 0, stdout: JSON.stringify(page), stderr: "" };
+      }
+      return successful(command, args);
+    };
+    expect(prepare("governance", { runner })).toBe(0);
+    expect(logCalls).toBe(2);
+    expect(seenArgs[0]).not.toContain("--before-run-id");
+    expect(seenArgs[1]).toContain("--before-run-id");
+    expect(seenArgs[1][seenArgs[1].indexOf("--before-run-id") + 1]).toBe("499");
+    const snapshot = readOutput("factory-health.json") as {
+      workflows: Array<{ id: string; usage: { runs: number } }>;
+    };
+    const daily = snapshot.workflows.find((w) => w.id === "daily-repo-status");
+    expect(daily?.usage.runs).toBe(2);
+  });
+
   it.each([
     {},
     { workflow_path: ".github/workflows/retired.lock.yml", conclusion: "success" },
