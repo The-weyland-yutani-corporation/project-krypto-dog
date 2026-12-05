@@ -117,7 +117,9 @@ describe("development-to-production handoff", () => {
     const script = run("verify-final-state", "Verify live state and immutable image binding", development);
     expect(script).toContain(".properties.latestReadyRevisionName == .properties.latestRevisionName");
     expect(script).toContain('.name == "APP_ORIGIN" and .value == $origin');
-    expect(script).toContain('.name == "TARGET_BASE_URL" and .value == $origin');
+    expect(script).toContain('"${TARGET_SMOKE_JOB_NAME}:TARGET_BASE_URL"');
+    expect(script).toContain('"${ACTIVATION_CHECK_JOB_NAME}:TARGET_ORIGIN"');
+    expect(script).toContain('.name == $origin_env and .value == $origin');
     expect(script.indexOf('echo "scheduled_execution_completed_time='))
       .toBeGreaterThan(script.indexOf("(.properties.endTime | test("));
     const rollback = job("rollback-disabled", development);

@@ -148,6 +148,15 @@ describe("Azure deployment target bindings", () => {
     ).toHaveLength(2);
   });
 
+  it("verifies dev final-state origin bindings against each ops job's actual env var name", () => {
+    const workflow = read(".github/workflows/azure-deploy-dev.yml");
+    const release = read("infra/release.bicep");
+    expect(release).toContain("{ name: 'TARGET_BASE_URL', value: targetBaseUrl }");
+    expect(release).toContain("{ name: 'TARGET_ORIGIN', value: targetBaseUrl }");
+    expect(workflow).toContain('"${TARGET_SMOKE_JOB_NAME}:TARGET_BASE_URL"');
+    expect(workflow).toContain('"${ACTIVATION_CHECK_JOB_NAME}:TARGET_ORIGIN"');
+  });
+
   it("does not turn a target rebind into production activation", () => {
     const rollout = "infra/params/rollout.prod.bicepparam";
     expect(stringParameter(rollout, "rolloutMode")).toBe("disabled");
