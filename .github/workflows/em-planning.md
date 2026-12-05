@@ -42,7 +42,7 @@ safe-outputs:
     allowed: [ready-for-ai-dev, needs-rubber-duck, needs-qa, security-review, trading-safety, docs-sync, risk:routine, risk:sensitive, risk:boundary, priority:P0, priority:P1, priority:P2, blocked]
     max: 8
   remove-labels:
-    allowed: [ready-for-planning, needs-rubber-duck, ready-for-ai-dev, risk:routine, risk:sensitive, risk:boundary, priority:P0, priority:P1, priority:P2]
+    allowed: [opportunity, ready-for-planning, needs-rubber-duck, ready-for-ai-dev, risk:routine, risk:sensitive, risk:boundary, priority:P0, priority:P1, priority:P2]
     max: 8
   noop:
     report-as-issue: false

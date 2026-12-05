@@ -214,7 +214,7 @@ describe("agentic SDLC workflow contracts", () => {
   it("prepares the coding-agent workspace with pinned project dependencies", () => {
     expect(copilotSetup).toContain("node-version-file: .nvmrc");
     expect(copilotSetup).toContain("run: npm ci");
-    expect(copilotSetup).toContain("github/gh-aw-actions/setup-cli@v0.81.6");
+    expect(copilotSetup).toContain("github/gh-aw-actions/setup-cli@v1.2.2");
   });
 
   it("emits machine-readable reviews and retains head-refresh requirements", () => {

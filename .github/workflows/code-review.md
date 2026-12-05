@@ -48,7 +48,7 @@ safe-outputs:
     create-pr-check:
       description: Create the Agentic code review check on the reviewed PR head.
       runs-on: ubuntu-latest
-      if: ${{ needs.agent.result == 'success' && needs.detection.result == 'success' && needs.detection.outputs.detection_success == 'true' }}
+      if: needs.agent.result == 'success' && needs.detection.result == 'success' && needs.detection.outputs.detection_success == 'true'
       inputs:
         pull_request_number:
           description: Pull request number that was reviewed

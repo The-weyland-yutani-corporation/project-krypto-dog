@@ -5,7 +5,7 @@ const path = require("node:path");
 const health = require("./collect-factory-health.cjs");
 const entropy = require("./collect-agentic-entropy.cjs");
 
-const GH_AW_VERSION = "v0.81.6";
+const GH_AW_VERSION = "v1.2.2";
 const PROFILES = new Set(["daily", "governance", "entropy"]);
 const HASH = /^[a-f0-9]{64}$/;
 
@@ -136,7 +136,7 @@ function prepare(profile, deps = {}) {
   const expected = `gh aw version ${GH_AW_VERSION}`;
   const stdout = version.stdout.trim();
   const stderr = version.stderr.trim();
-  // v0.81.6 writes to stderr; either stream is valid, but mixed output is not.
+  // Accept the pinned banner on either stream exclusively, never mixed output.
   const matches = (stdout === expected && stderr === "") ||
     (stdout === "" && stderr === expected);
   if (version.status !== 0 || !matches) {

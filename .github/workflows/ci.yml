@@ -269,9 +269,9 @@ jobs:
       - name: Install gh-aw CLI
         # Pinned to the same version as copilot-setup-steps.yml so compiled
         # locks are reproducible.
-        uses: github/gh-aw-actions/setup-cli@v0.81.6
+        uses: github/gh-aw-actions/setup-cli@v1.2.2
         with:
-          version: v0.81.6
+          version: v1.2.2
 
       - name: Check harness integrity
         run: npm run harness:check

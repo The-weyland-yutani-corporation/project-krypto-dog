@@ -3,16 +3,33 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { readSingleFileArchive } = require("./agentic-receipt.cjs");
+const { readArchiveFiles } = require("./agentic-receipt.cjs");
 
+const PINNED_COMPILER_VERSION = "v1.2.2";
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_RUNS = 1000;
 const MAX_CACHE_SIZE = 524288;
+const MAX_USAGE_ARCHIVE_SIZE = 2097152;
 const MAX_CACHE_ROWS = 5000;
-const CACHE_ARTIFACT = "aic-usage-cache";
-const CACHE_FILE = "agentic-workflow-usage-cache.jsonl";
+const USAGE_ARTIFACT = "usage";
+const COMPONENT_USAGE_PATHS = Object.freeze({
+  agent: Object.freeze(["agent/token_usage.jsonl", "agent_usage.jsonl", "agent_usage.json"]),
+  detection: Object.freeze(["detection/token_usage.jsonl", "detection_usage.jsonl"]),
+});
+const ALLOWED_USAGE_PATHS = new Set([
+  "aw_info.json",
+  ...COMPONENT_USAGE_PATHS.agent,
+  ...COMPONENT_USAGE_PATHS.detection,
+]);
 const OUTSTANDING = ["queued", "in_progress", "waiting", "pending", "requested"];
 const CONCLUSIONS = ["success", "failure", "cancelled", "timed_out", "action_required", "neutral", "skipped", "stale", "startup_failure"];
+const NUMERIC_USAGE_FIELDS = Object.freeze([
+  "ai_credits_this_response",
+  "ai_credits_total",
+  "ai_credits",
+  "aiCredits",
+  "aic",
+]);
 
 function readWorkflowCreditLimits(workflow) {
   if (typeof workflow !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*\.lock\.yml$/.test(workflow)) {
@@ -38,18 +55,23 @@ function readWorkflowJobNames(workflow) {
   const text = fs.readFileSync(filename, "utf8");
   const metadata = JSON.parse(/^# gh-aw-metadata: (.+)$/m.exec(text)?.[1] || "null");
   const section = text.split(/^jobs:\r?$/m);
-  if (metadata?.compiler_version !== "v0.81.6" || metadata.agent_id !== "copilot" || section.length !== 2) {
+  if (metadata?.compiler_version !== PINNED_COMPILER_VERSION || metadata.agent_id !== "copilot" || section.length !== 2) {
     throw new Error("Unsupported pinned workflow credit evidence contract.");
   }
   const matches = [...section[1].matchAll(/^  ([a-z][a-z0-9_-]*):\r?$/gm)];
   const names = matches.map((match) => match[1]);
   const modelJobs = [];
   for (let index = 0; index < matches.length; index += 1) {
+    const jobKey = names[index];
     const body = section[1].slice(matches[index].index, matches[index + 1]?.index);
-    if (/^    (?:name|strategy|uses):/m.test(body)) {
+    if (/^    (?:strategy|uses):/m.test(body)) {
       throw new Error("Credit evidence requires unambiguous native job names.");
     }
-    if (/^      copilot-requests: write\r?$/m.test(body)) modelJobs.push(names[index]);
+    const explicitNames = [...body.matchAll(/^    name:\s*(.+?)\s*\r?$/gm)];
+    if (explicitNames.length > 1 || (explicitNames.length === 1 && explicitNames[0][1] !== jobKey)) {
+      throw new Error("Credit evidence requires unambiguous native job names.");
+    }
+    if (/^      copilot-requests: write(?:\s+#.*)?\r?$/m.test(body)) modelJobs.push(jobKey);
   }
   if (!names.includes("conclusion") || names.length > 100 || new Set(names).size !== names.length ||
       modelJobs.sort().join(",") !== "agent,detection") {
@@ -200,23 +222,113 @@ async function loadRunJobs({ github, owner, repo, run, jobNames }) {
   return jobs;
 }
 
-function successfulStep(job, name, run) {
+function parseNonNegativeCredit(value, fieldName) {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`Invalid numeric daily AIC field: ${fieldName}`);
+    }
+    return value;
+  }
+  if (typeof value === "string" && /^\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= Number.MAX_SAFE_INTEGER) return parsed;
+  }
+  throw new Error(`Invalid numeric daily AIC field: ${fieldName}`);
+}
+
+function validateRecordCreditFields(record) {
+  for (const field of NUMERIC_USAGE_FIELDS) {
+    if (Object.hasOwn(record, field)) parseNonNegativeCredit(record[field], field);
+  }
+}
+
+function sumUsageRecords(text) {
+  const rows = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (rows.length === 0) throw new Error("Native credit usage archive has no complete AIC observations.");
+  if (rows.length > MAX_CACHE_ROWS) throw new Error("Native credit usage exceeds its row bound.");
+  let total = 0;
+  let observations = 0;
+  const requestRecords = new Map();
+  for (const row of rows) {
+    const parsed = JSON.parse(row);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Native credit usage contains an invalid record.");
+    }
+    const usage = parsed.usage && typeof parsed.usage === "object" && !Array.isArray(parsed.usage)
+      ? parsed.usage
+      : null;
+    validateRecordCreditFields(parsed);
+    if (usage) validateRecordCreditFields(usage);
+    if (typeof parsed.request_id === "string" && parsed.request_id) {
+      const key = `${parsed.event || "token_usage"}:${parsed.request_id}`;
+      if (requestRecords.has(key)) {
+        if (requestRecords.get(key) !== row) {
+          throw new Error("Native credit usage records contain conflicting entries.");
+        }
+        continue;
+      }
+      requestRecords.set(key, row);
+    }
+    if (Object.hasOwn(parsed, "ai_credits_this_response")) {
+      total += parseNonNegativeCredit(parsed.ai_credits_this_response, "ai_credits_this_response");
+      observations += 1;
+      continue;
+    }
+    let matched = false;
+    for (const key of ["ai_credits", "aiCredits", "aic"]) {
+      const candidate = usage && Object.hasOwn(usage, key) ? usage[key]
+        : Object.hasOwn(parsed, key) ? parsed[key] : undefined;
+      if (candidate !== undefined) {
+        total += parseNonNegativeCredit(candidate, key);
+        observations += 1;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) continue;
+  }
+  if (observations === 0 || !Number.isFinite(total) || total > Number.MAX_SAFE_INTEGER) {
+    throw new Error("Native credit usage archive has no complete AIC observations.");
+  }
+  return total;
+}
+
+function resolveSuccessfulStep(job, name, run) {
   const matching = job.steps.filter((step) => step.name === name);
   const step = matching[0];
   if (matching.length !== 1 || step.conclusion !== "success" ||
       runTime(step.started_at) < runTime(run.created_at) ||
       runTime(step.completed_at) < runTime(step.started_at) ||
       runTime(step.completed_at) > runTime(run.updated_at)) {
-    throw new Error(`Native credit evidence requires a successful ${name} step.`);
+    return null;
   }
   return step;
 }
 
-async function loadRunCredit({ github, owner, repo, run, jobNames, entries }) {
-  // The pinned cache has no attempt field and appends rather than replacing a rerun's row.
-  if (run.run_attempt !== 1) throw new Error("Native credit cache cannot prove complete current-attempt usage.");
+function successfulStep(job, name, run) {
+  const step = resolveSuccessfulStep(job, name, run);
+  if (!step) throw new Error(`Native credit evidence requires a successful ${name} step.`);
+  return step;
+}
+
+function resolveUsageUploadStep(conclusion, run) {
+  const primary = resolveSuccessfulStep(conclusion, "Upload usage artifact", run);
+  if (primary) return primary;
+  const primaryFailed = conclusion.steps.filter((step) => step.name === "Upload usage artifact");
+  const retry = resolveSuccessfulStep(conclusion, "Retry upload usage artifact", run);
+  if (primaryFailed.length === 1 && primaryFailed[0].conclusion === "failure" && retry) return retry;
+  throw new Error("Native credit evidence requires a successful Upload usage artifact step.");
+}
+
+async function loadRunCredit({ github, owner, repo, run, jobNames }) {
+  // Prior rerun attempts are not covered by a single attempt's usage archive.
+  if (run.run_attempt !== 1) throw new Error("Native credit usage cannot prove complete current-attempt usage.");
   const jobs = await loadRunJobs({ github, owner, repo, run, jobNames });
-  const noExecution = ["agent", "detection"].every((name) => jobs.get(name).conclusion === "skipped");
+  const agentJob = jobs.get("agent");
+  const detectionJob = jobs.get("detection");
+  const agentSkipped = agentJob.conclusion === "skipped";
+  const detectionSkipped = detectionJob.conclusion === "skipped";
+  const noExecution = agentSkipped && detectionSkipped;
   const response = await github.rest.actions.listWorkflowRunArtifacts({
     owner, repo, run_id: run.id, per_page: 100, page: 1,
   });
@@ -228,13 +340,13 @@ async function loadRunCredit({ github, owner, repo, run, jobNames, entries }) {
   if (noExecution && data.artifacts.some((artifact) => ["agent", "detection"].includes(artifact.name))) {
     throw new Error("Native credit artifacts conflict with native non-execution evidence.");
   }
-  const matching = data.artifacts.filter((artifact) => artifact.name === CACHE_ARTIFACT);
+  const matching = data.artifacts.filter((artifact) => artifact.name === USAGE_ARTIFACT);
   if (matching.length === 0 && noExecution) return { id: run.id, createdAt: run.created_at, credits: 0 };
-  if (matching.length !== 1) throw new Error("A unique own-run native credit cache is required.");
+  if (matching.length !== 1) throw new Error("A unique own-run native usage artifact is required.");
   const artifact = matching[0];
   if (artifact.expired !== false || !Number.isSafeInteger(artifact.id) || artifact.id <= 0 ||
       !Number.isSafeInteger(artifact.size_in_bytes) || artifact.size_in_bytes <= 0 ||
-      artifact.size_in_bytes > 262144 || artifact.workflow_run?.id !== run.id ||
+      artifact.size_in_bytes > MAX_USAGE_ARCHIVE_SIZE || artifact.workflow_run?.id !== run.id ||
       artifact.workflow_run.repository_id !== run.repository.id ||
       artifact.workflow_run.head_repository_id !== run.head_repository.id ||
       artifact.workflow_run.head_sha !== run.head_sha ||
@@ -242,20 +354,26 @@ async function loadRunCredit({ github, owner, repo, run, jobNames, entries }) {
       runTime(artifact.created_at) < runTime(run.created_at) ||
       runTime(artifact.updated_at) < runTime(artifact.created_at) ||
       runTime(artifact.updated_at) > runTime(run.updated_at)) {
-    throw new Error("Native credit cache artifact is expired, oversized or bound to another run.");
+    throw new Error("Native credit usage artifact is expired, oversized or bound to another run.");
   }
   const conclusion = jobs.get("conclusion");
-  const write = successfulStep(conclusion, "Write daily AIC usage cache entry", run);
-  const upload = successfulStep(conclusion, "Upload daily AIC usage cache artifact", run);
-  if (!noExecution) {
-    successfulStep(jobs.get("agent"), "Parse token usage for step summary", run);
-    successfulStep(jobs.get("agent"), "Upload agent artifacts", run);
+  successfulStep(conclusion, "Collect usage artifact files", run);
+  const upload = resolveUsageUploadStep(conclusion, run);
+  if (!agentSkipped) {
+    successfulStep(agentJob, "Parse token usage for step summary", run);
+    const uploadedAgent = resolveSuccessfulStep(agentJob, "Upload agent artifacts", run) ||
+      resolveSuccessfulStep(agentJob, "Upload agent output fallback artifact", run);
+    if (!uploadedAgent) {
+      throw new Error("Native credit evidence requires a successful Upload agent artifacts step.");
+    }
     successfulStep(conclusion, "Download agent output artifact", run);
-    successfulStep(conclusion, "Collect usage artifact files", run);
+  }
+  if (!detectionSkipped) {
+    successfulStep(detectionJob, "Parse threat detection token usage for step summary", run);
   }
   if (runTime(artifact.created_at) < runTime(upload.started_at) ||
       runTime(artifact.updated_at) > runTime(upload.completed_at) + 999) {
-    throw new Error("Native credit cache is not bound to its upload step.");
+    throw new Error("Native credit usage artifact is not bound to its upload step.");
   }
   let download;
   try {
@@ -265,32 +383,54 @@ async function loadRunCredit({ github, owner, repo, run, jobNames, entries }) {
   } catch (error) {
     const status = Number.isInteger(error?.status) ? ` (HTTP ${error.status})` : "";
     // Artifact transport errors may contain a signed download URL.
-    throw new Error(`Native credit cache download failed${status}; no dispatch is admitted.`);
+    throw new Error(`Native credit usage download failed${status}; no dispatch is admitted.`);
   }
   const archive = Buffer.from(download.data);
-  if (archive.length !== artifact.size_in_bytes || archive.length > 262144 ||
+  if (archive.length !== artifact.size_in_bytes || archive.length > MAX_USAGE_ARCHIVE_SIZE ||
       `sha256:${createHash("sha256").update(archive).digest("hex")}` !== artifact.digest) {
-    throw new Error("Native credit cache archive digest or size does not match its immutable artifact.");
+    throw new Error("Native credit usage archive digest or size does not match its immutable artifact.");
   }
-  const cache = parseCreditCache(readSingleFileArchive(archive, CACHE_FILE, MAX_CACHE_SIZE));
-  const usage = usageForRuns(cache, [run])[0];
-  const timestamp = runTime(cache.get(run.id).timestamp);
-  // Native step timestamps have second precision; the producer writes millisecond timestamps.
-  if (timestamp < runTime(write.started_at) || timestamp > runTime(write.completed_at) + 999 ||
-      timestamp > runTime(artifact.created_at) + 999 ||
-      (noExecution ? usage.credits !== 0 : usage.credits === 0)) {
-    throw new Error("Native credit cache conflicts with its producer or native execution evidence.");
-  }
-  for (const [id, entry] of cache) {
-    const previous = entries.get(id);
-    if (runTime(entry.timestamp) > runTime(artifact.created_at) + 999 ||
-        (previous && (previous.aic !== entry.aic || previous.timestamp !== entry.timestamp))) {
-      throw new Error("Native credit caches contain conflicting entries.");
+  const files = readArchiveFiles(archive, ALLOWED_USAGE_PATHS, {
+    maxArchiveSize: MAX_USAGE_ARCHIVE_SIZE,
+    maxFileSize: MAX_CACHE_SIZE,
+  });
+  if (files.has("aw_info.json")) {
+    const info = JSON.parse(files.get("aw_info.json"));
+    if (!info || typeof info !== "object" || Array.isArray(info) ||
+        (info.run_id !== undefined && Number(info.run_id) !== run.id)) {
+      throw new Error("Native credit usage archive metadata does not match its run.");
     }
-    entries.set(id, entry);
-    if (entries.size > MAX_CACHE_ROWS) throw new Error("Native credit evidence exceeds its row bound.");
   }
-  return usage;
+  const firstPresent = (candidates) => candidates.find((candidate) => files.has(candidate));
+  const agentFile = firstPresent(COMPONENT_USAGE_PATHS.agent);
+  const detectionFile = firstPresent(COMPONENT_USAGE_PATHS.detection);
+  if (noExecution) {
+    if (agentFile || detectionFile) {
+      throw new Error("Native credit usage conflicts with native non-execution evidence.");
+    }
+    return { id: run.id, createdAt: run.created_at, credits: 0 };
+  }
+  let credits = 0;
+  if (!agentSkipped) {
+    if (!agentFile) throw new Error("Native credit usage archive is missing agent component evidence.");
+    const agentCredits = sumUsageRecords(files.get(agentFile));
+    if (agentCredits <= 0) {
+      throw new Error("Native credit usage conflicts with its producer or native execution evidence.");
+    }
+    credits += agentCredits;
+  } else if (agentFile) {
+    throw new Error("Native credit usage conflicts with skipped agent job.");
+  }
+  if (!detectionSkipped) {
+    if (!detectionFile) throw new Error("Native credit usage archive is missing detection component evidence.");
+    credits += sumUsageRecords(files.get(detectionFile));
+  } else if (detectionFile) {
+    throw new Error("Native credit usage conflicts with skipped detection job.");
+  }
+  if (!Number.isFinite(credits) || credits <= 0 || credits > Number.MAX_SAFE_INTEGER) {
+    throw new Error("Native credit usage conflicts with its producer or native execution evidence.");
+  }
+  return { id: run.id, createdAt: run.created_at, credits };
 }
 
 function sameRun(left, right) {
@@ -327,15 +467,9 @@ async function inspectCreditAdmission({ github, owner, repo, workflow, now }) {
   if (runs.some((run) => run.status !== "completed" || runTime(run.created_at) > now)) {
     return { allowed: false, reason: "usage-pending", retryAfter: null };
   }
-  const entries = new Map();
   const usage = [];
   for (const run of runs) {
-    usage.push(await loadRunCredit({ github, owner, repo, run, jobNames, entries }));
-  }
-  for (let index = 0; index < runs.length; index += 1) {
-    if (entries.has(runs[index].id) && usageForRuns(entries, [runs[index]])[0].credits !== usage[index].credits) {
-      throw new Error("Native credit cache conflicts with native non-execution evidence.");
-    }
+    usage.push(await loadRunCredit({ github, owner, repo, run, jobNames }));
   }
   const decision = budgetDecision(usage, limits);
   if (!decision.allowed) return decision;
@@ -395,4 +529,4 @@ function createCreditAdmission({ github, owner, repo, core, now = new Date().toI
   };
 }
 
-module.exports = { WINDOW_MS, readWorkflowCreditLimits, readCreditCache, budgetDecision, createCreditAdmission };
+module.exports = { WINDOW_MS, readWorkflowCreditLimits, readCreditCache, sumUsageRecords, budgetDecision, createCreditAdmission };

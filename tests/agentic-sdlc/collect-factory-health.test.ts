@@ -126,7 +126,7 @@ const policy = JSON.parse(
 );
 
 const workflowsDir = path.join(root, ".github", "workflows");
-const pinnedVersionBanner = "gh aw version v0.81.6";
+const pinnedVersionBanner = "gh aw version v1.2.2";
 
 /**
  * Build a fake runner that answers gh commands from fixture data. Any command
@@ -152,8 +152,8 @@ function fakeRunner(overrides: {
     expect(command).toBe("gh");
     const joined = args.join(" ");
     if (joined === "aw version") {
-      // v0.81.6's cmd/gh-aw/main.go writes its version banner to stderr.
-      return overrides.version ?? { status: 0, stdout: "", stderr: `${pinnedVersionBanner}\n` };
+      // Accept the pinned version banner on stdout or stderr exclusively.
+      return overrides.version ?? { status: 0, stdout: `${pinnedVersionBanner}\n`, stderr: "" };
     }
     if (joined.includes("aw status")) return json(overrides.status ?? fixtures.status);
     if (joined.includes("aw logs")) return json(overrides.logs ?? fixtures.logsGovernance);
@@ -765,7 +765,7 @@ describe("MonitorOps trusted pre-agent preparation", () => {
   }
 
   it.each(["daily", "governance", "entropy"])(
-    "collects and validates %s with the pinned v0.81.6 stderr banner",
+    "collects and validates %s with the pinned v1.2.2 version banner",
     (profile) => {
       const runner = jest.fn(fakeRunner());
       expect(prepare(profile, { runner })).toBe(0);
@@ -821,7 +821,7 @@ describe("MonitorOps trusted pre-agent preparation", () => {
       { name: "whitespace only", status: 0, stdout: " \r\n", stderr: "\t" },
       { name: "wrong stdout version", status: 0, stdout: "gh aw version v0.80.0", stderr: "" },
       { name: "wrong stderr version", status: 0, stdout: "", stderr: "gh aw version v0.80.0" },
-      { name: "bare version", status: 0, stdout: "", stderr: "v0.81.6" },
+      { name: "bare version", status: 0, stdout: "", stderr: "v1.2.2" },
       { name: "version substring", status: 0, stdout: `${pinnedVersionBanner}0`, stderr: "" },
       { name: "stdout prerelease", status: 0, stdout: `${pinnedVersionBanner}-rc.1`, stderr: "" },
       { name: "stderr prerelease", status: 0, stdout: "", stderr: `${pinnedVersionBanner}-rc.1` },
@@ -839,7 +839,7 @@ describe("MonitorOps trusted pre-agent preparation", () => {
         status: 0, stdout: "gh aw version v0.80.0", stderr: pinnedVersionBanner,
       },
       { name: "duplicate streams", status: 0, stdout: pinnedVersionBanner, stderr: pinnedVersionBanner },
-      { name: "split banner", status: 0, stdout: "gh aw version ", stderr: "v0.81.6" },
+      { name: "split banner", status: 0, stdout: "gh aw version ", stderr: "v1.2.2" },
       {
         name: "repeated banner",
         status: 0, stdout: "", stderr: `${pinnedVersionBanner}\n${pinnedVersionBanner}`,

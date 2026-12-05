@@ -25,7 +25,6 @@ tools:
   github:
     mode: gh-proxy
     toolsets: [default]
-  web-fetch:
 network: defaults
 safe-outputs:
   create-issue:
@@ -97,7 +96,7 @@ Act as a proactive PM/research agent.
 1. Check the WIP gate first. If the limit is reached, call `noop` immediately.
 2. Inspect existing open issues to avoid near-duplicates. If a near-duplicate exists, call `noop`.
 3. Identify exactly one opportunity from the allowed scope above.
-4. Use external web sources only when they materially improve the ticket; cite them in the issue body.
+4. Ground every ticket in concrete repository, test, workflow, and GitHub issue/PR evidence.
 5. Create only high-confidence software tickets with clear acceptance criteria and validation plans.
 6. Every created ticket starts behind rubber-duck review. Do not label tickets `ready-for-planning` or `ready-for-ai-dev`.
 7. For any ticket touching guardrails, portfolio accounting, risk controls, or simulated execution, state that it requires rubber-duck and trading-safety review before implementation.

@@ -35,25 +35,24 @@
   audits or completed exact-head CI. Delegated scopes must not overlap, and
   complete diff coverage and verdict quality remain required. Budget exhaustion
   blocks review; it never authorizes an alternate run, weaker review, or merge.
-- GH-AW v0.81.6 skips its native daily-credit guard for `workflow_dispatch`.
-  Trusted queue, intake and PR controllers therefore check recorded credits
-  before claiming work, minting a dispatch receipt or requesting an agent run.
-  Limits come from their trusted checkout's workflow frontmatter, not a second
-  policy list. The check follows GH-AW's rolling 24-hour run-creation window
-  and recorded usage threshold; it is not a hard account-billing cap.
-  Complete native run history is required, but the latest cache is not a ledger:
-  the pinned producer appends its own run's recorded AIC to a best-effort restored
-  snapshot. Admission reads each run's own immutable cache, verifies its native
-  SHA256, repository/run/head binding and successful capture/write/upload steps,
-  and requires that run's timestamp-bound row. Copied rows cannot replace a
-  missing own-run archive; conflicting copies fail closed. Zero usage requires a
-  complete current-attempt native job inventory matching the trusted pinned lock,
-  with both model jobs (`agent` and `detection`) skipped and no recorded steps.
-  Contradictory model artifacts also block zero-usage proof.
-  A skipped run conclusion, missing artifact, or zero cache row alone is not proof.
-  Cache rows do not identify attempts or account for prior reruns, so reruns remain
-  unprovable. Native inventories, archives, decompression and accumulated cache rows
-  are bounded. Missing, malformed, expired or ambiguous evidence fails rather than
+- GH-AW v1.2.2 skips its native daily-credit guard for manual `workflow_dispatch`
+  without `aw_context` and dispatches carrying slash/label contexts. Trusted queue,
+  intake and PR controllers therefore check recorded credits before claiming work,
+  minting a dispatch receipt or requesting an agent run. Limits come from their
+  trusted checkout's workflow frontmatter, not a second policy list. The check
+  follows GH-AW's rolling 24-hour run-creation window and recorded usage
+  threshold; it is not a hard account-billing cap. Complete native run history
+  and each run's own immutable `usage` artifact are required. Admission verifies
+  the native SHA256, repository/run/head binding, successful usage capture/upload
+  steps, and per-component (`agent`, `detection`) AIC usage observations matching
+  the pinned compiler contract. Zero usage requires a complete current-attempt
+  native job inventory matching the trusted pinned lock, with both model jobs
+  (`agent` and `detection`) skipped and no recorded steps. Contradictory model
+  or usage artifacts also block zero-usage proof. A skipped run conclusion,
+  missing artifact, or unavailable telemetry record alone is not proof. Prior
+  reruns remain unprovable because single-attempt archives do not cover prior
+  attempts. Native inventories, archives, decompression and usage rows are
+  bounded. Missing, malformed, expired or ambiguous evidence fails rather than
   implying zero usage. Every window run is rechecked before an allowed result.
   This verifies complete coverage of native recorded usage, not otherwise
   unreported billing charges. Outstanding runs defer further work, including runs

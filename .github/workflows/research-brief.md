@@ -25,7 +25,6 @@ tools:
   github:
     mode: gh-proxy
     toolsets: [default]
-  web-fetch:
 network: defaults
 safe-outputs:
   add-comment:

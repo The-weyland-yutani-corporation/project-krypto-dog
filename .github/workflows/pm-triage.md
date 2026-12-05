@@ -35,7 +35,7 @@ safe-outputs:
     allowed: [agentic-factory, needs-triage, ready-for-planning, needs-rubber-duck, ai:research, needs-qa, security-review, trading-safety, docs-sync, risk:routine, risk:sensitive, risk:boundary, priority:P0, priority:P1, priority:P2, blocked]
     max: 6
   remove-labels:
-    allowed: [needs-triage, ready-for-planning, needs-rubber-duck, ai:research, risk:routine, risk:sensitive, risk:boundary, priority:P0, priority:P1, priority:P2]
+    allowed: [opportunity, needs-triage, ready-for-planning, needs-rubber-duck, ai:research, risk:routine, risk:sensitive, risk:boundary, priority:P0, priority:P1, priority:P2]
     max: 6
   create-issue:
     title-prefix: "[pm] "

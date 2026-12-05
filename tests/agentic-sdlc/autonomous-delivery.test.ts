@@ -399,6 +399,13 @@ describe("machine-verified boundary merge", () => {
     }
   });
 
+  it("allows intake workflows to strip the opportunity lifecycle label when advancing", () => {
+    for (const workflow of ["rubber-duck-architecture", "pm-triage", "em-planning"]) {
+      const source = fs.readFileSync(path.join(__dirname, "../../.github/workflows", `${workflow}.md`), "utf8");
+      expect(source).toMatch(/remove-labels:\s*\r?\n\s*allowed:\s*\[[^\]]*\bopportunity\b/);
+    }
+  });
+
   it("includes canonical policy in every dependent sparse checkout", () => {
     for (const workflow of ["factory-queue-controller.yml", "factory-backlog-promoter.yml", "agentic-factory-full-e2e.yml"]) {
       const source = fs.readFileSync(path.join(__dirname, "../../.github/workflows", workflow), "utf8");
