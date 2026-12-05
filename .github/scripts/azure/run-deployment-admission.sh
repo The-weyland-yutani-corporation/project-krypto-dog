@@ -96,6 +96,7 @@ fi
 azure_execution_name="$(azure_validate_job_execution_id "$(cat "${scratch}/execution-name")")"
 
 bash "${script_dir}/download-evidence.sh" \
+  --resource-group "${resource_group}" \
   --container-url "${container_url}" \
   --environment-name prod \
   --release-sha "${job_sha}" \

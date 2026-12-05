@@ -35,12 +35,11 @@ cat > "${tmpdir}/bin/az" <<'FAKE_AZ'
 set -euo pipefail
 printf '%s\n' "$*" >> "${FAKE_AZ_LOG}"
 
-if [ "${1:-}" = "group" ] && [ "${2:-}" = "list" ]; then
-  printf '%s\n' "${FAKE_RG:-rg-krypto-dev}"
-  exit 0
-fi
-
 if [ "${1:-}" = "storage" ] && [ "${2:-}" = "account" ] && [ "${3:-}" = "show" ]; then
+  if [ "${FAKE_PNA:-Enabled}" = "FAIL" ]; then
+    echo "AuthorizationFailed: cannot read storage account metadata" >&2
+    exit 1
+  fi
   printf '%s\n' "${FAKE_PNA:-Enabled}"
   exit 0
 fi
@@ -95,6 +94,7 @@ chmod +x "${tmpdir}/bin/az"
 export PATH="${tmpdir}/bin:${PATH}"
 export FAKE_REPORT_JSON="${report_json}"
 export FAKE_WORKSPACE_ID="${workspace_id}"
+export DEV_RESOURCE_GROUP_NAME="rg-krypto-dev"
 export DOWNLOAD_EVIDENCE_LOG_TIMEOUT_SECONDS=5
 export DOWNLOAD_EVIDENCE_LOG_POLL_SECONDS=0
 
@@ -195,5 +195,38 @@ if bash "${download_script}" \
 fi
 test "$(cat "${FAKE_REST_COUNTER}")" = "1"
 grep -q "AuthorizationFailed" "${tmpdir}/case4.err"
+
+# Case 5: Missing resource group fails closed before invoking az.
+export FAKE_AZ_LOG="${tmpdir}/case5.log"
+if env -u DEV_RESOURCE_GROUP_NAME -u PROD_RESOURCE_GROUP_NAME -u AZURE_RESOURCE_GROUP -u RESOURCE_GROUP \
+  bash "${download_script}" \
+  --container-url "${container_url}" \
+  --environment-name dev \
+  --release-sha "${release_sha}" \
+  --operation preflight \
+  --job-execution-id run5-a1-preflight \
+  --destination "${tmpdir}/out5" 2>"${tmpdir}/case5.err"; then
+  echo "Expected missing resource group to fail closed." >&2
+  exit 1
+fi
+grep -q "resource group is required" "${tmpdir}/case5.err"
+
+# Case 6: Storage account metadata lookup failure fails closed (never degrades to blob download).
+export FAKE_AZ_LOG="${tmpdir}/case6.log"
+export FAKE_PNA="FAIL"
+if bash "${download_script}" \
+  --container-url "${container_url}" \
+  --environment-name dev \
+  --release-sha "${release_sha}" \
+  --operation preflight \
+  --job-execution-id run6-a1-preflight \
+  --destination "${tmpdir}/out6" 2>"${tmpdir}/case6.err"; then
+  echo "Expected storage account show failure to fail closed." >&2
+  exit 1
+fi
+if grep -q "storage blob download-batch" "${FAKE_AZ_LOG}"; then
+  echo "Failed storage metadata lookup must never degrade to blob download-batch." >&2
+  exit 1
+fi
 
 echo "PASS: download-evidence.sh public and private Log Analytics readback self-tests passed."

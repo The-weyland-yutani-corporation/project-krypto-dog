@@ -175,6 +175,7 @@ if [ ! -s "${execution_file}" ]; then
 fi
 execution_name="$(cat "${execution_file}")"
 bash "${script_dir}/download-evidence.sh" \
+  --resource-group "${resource_group}" \
   --container-url "${container_url}" --environment-name prod --release-sha "${release_sha}" \
   --operation database-inspection --job-execution-id "${execution_id}" \
   --destination evidence-bootstrap

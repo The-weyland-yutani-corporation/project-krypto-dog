@@ -78,9 +78,17 @@ environment_name="$(azure_validate_environment_name "${environment_name}")"
 release_sha="$(azure_validate_release_sha "${release_sha}")"
 operation="$(azure_validate_operation "${operation}")"
 job_execution_id="$(azure_validate_job_execution_id "${job_execution_id}")"
-if [ -n "${resource_group}" ]; then
-  resource_group="$(azure_validate_resource_group "${resource_group}")"
+if [ -z "${resource_group}" ]; then
+  case "${environment_name}" in
+    dev) resource_group="${DEV_RESOURCE_GROUP_NAME:-}" ;;
+    prod) resource_group="${PROD_RESOURCE_GROUP_NAME:-}" ;;
+  esac
 fi
+if [ -z "${resource_group}" ]; then
+  echo "Evidence storage resource group is required (pass --resource-group or set AZURE_RESOURCE_GROUP / DEV_RESOURCE_GROUP_NAME / PROD_RESOURCE_GROUP_NAME)." >&2
+  exit 1
+fi
+resource_group="$(azure_validate_resource_group "${resource_group}")"
 
 if [ -z "${container_url}" ]; then
   echo "--container-url is required." >&2
@@ -161,39 +169,17 @@ expected_ops_container_name() {
   esac
 }
 
-# Detect whether the evidence storage account enforces private-only networking
-# (publicNetworkAccess == Disabled). Lookup stays resource-group-scoped so
-# RG-scoped OIDC deployment identities never require subscription-wide reads.
-storage_rg=""
-storage_pna=""
-candidate_rgs=()
-if [ -n "${resource_group}" ]; then
-  candidate_rgs=("${resource_group}")
-else
-  while IFS= read -r rg_line; do
-    rg_line="${rg_line%$'\r'}"
-    if [ -n "${rg_line}" ]; then
-      candidate_rgs+=("${rg_line}")
-    fi
-  done < <(az group list --query '[].name' --output tsv 2>/dev/null || true)
-fi
-
-for rg_candidate in "${candidate_rgs[@]}"; do
-  if ! azure_validate_resource_group "${rg_candidate}" >/dev/null 2>&1; then
-    continue
-  fi
-  pna_value="$(az storage account show \
-    --name "${account_name}" \
-    --resource-group "${rg_candidate}" \
-    --query 'publicNetworkAccess' \
-    --output tsv 2>/dev/null || true)"
-  pna_value="${pna_value%$'\r'}"
-  if [ -n "${pna_value}" ]; then
-    storage_rg="${rg_candidate}"
-    storage_pna="${pna_value}"
-    break
-  fi
-done
+# Deterministically inspect whether the evidence storage account enforces
+# private-only networking (publicNetworkAccess == Disabled) using the
+# explicit RG-scoped lookup (never subscription-wide `az group list` and
+# never silently degrading to blob download if the lookup fails).
+storage_rg="${resource_group}"
+storage_pna="$(az storage account show \
+  --name "${account_name}" \
+  --resource-group "${storage_rg}" \
+  --query 'publicNetworkAccess' \
+  --output tsv)"
+storage_pna="${storage_pna%$'\r'}"
 
 if [ "${storage_pna}" = "Disabled" ]; then
   echo "Evidence storage '${account_name}' enforces publicNetworkAccess=Disabled; retrieving SHA-256-verified post-upload evidence for '${prefix}' from Log Analytics in '${storage_rg}'."
@@ -359,7 +345,7 @@ process.stdout.write("OK");
     echo "Failed to retrieve verified evidence report for '${prefix}'." >&2
     exit 1
   fi
-else
+elif [ "${storage_pna}" = "Enabled" ]; then
   echo "Downloading evidence prefix '${prefix}' from container '${container_name}' (account '${account_name}') to '${destination}'."
 
   az storage blob download-batch \
@@ -370,6 +356,9 @@ else
     --pattern "${prefix}/*" \
     --no-progress \
     --overwrite false
+else
+  echo "Unexpected publicNetworkAccess value '${storage_pna}' for storage account '${account_name}' in resource group '${storage_rg}'." >&2
+  exit 1
 fi
 
 report_count="$(find "${destination}/${prefix}" -type f -name 'report.json' 2>/dev/null | wc -l | tr -d ' ')"
