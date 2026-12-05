@@ -260,11 +260,6 @@ resource databaseUrlSecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' = {
   }
 }
 
-resource directUrlSecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' existing = {
-  parent: keyVault
-  name: 'direct-url'
-}
-
 resource evidenceSigningKeySecret 'Microsoft.KeyVault/vaults/secrets@2024-11-01' existing = {
   parent: keyVault
   name: 'evidence-signing-key'
@@ -651,7 +646,7 @@ module migrateInitJob 'modules/container-app-job.bicep' = {
       { name: 'AZURE_RUNTIME_LOGIN_ROLE', value: runtimeDatabaseLoginRole }
     ])
     keyVaultSecretEnv: [
-      { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'DIRECT_URL', keyVaultUrl: opsDirectUrlAccess.outputs.directUrlSecretUri }
       // scripts/seed.ts's account-init path also reads DATABASE_URL.
       { name: 'DATABASE_URL', keyVaultUrl: databaseUrlSecret.properties.secretUri }
       // Fresh-deployment runtime login role credential — granted only to
@@ -663,7 +658,6 @@ module migrateInitJob 'modules/container-app-job.bicep' = {
     tags: envTags
   }
   dependsOn: [
-    opsDirectUrlAccess
     opsDatabaseUrlAccess
     opsRuntimeDatabasePasswordAccess
   ]
@@ -693,14 +687,13 @@ module preflightJob 'modules/container-app-job.bicep' = {
     ])
     keyVaultSecretEnv: [
       { name: 'DATABASE_URL', keyVaultUrl: databaseUrlSecret.properties.secretUri }
-      { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'DIRECT_URL', keyVaultUrl: opsDirectUrlAccess.outputs.directUrlSecretUri }
       { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: envTags
   }
   dependsOn: [
     opsDatabaseUrlAccess
-    opsDirectUrlAccess
   ]
 }
 
@@ -728,14 +721,13 @@ module verifiedBackupJob 'modules/container-app-job.bicep' = {
     ])
     keyVaultSecretEnv: [
       { name: 'DATABASE_URL', keyVaultUrl: databaseUrlSecret.properties.secretUri }
-      { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'DIRECT_URL', keyVaultUrl: opsDirectUrlAccess.outputs.directUrlSecretUri }
       { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
     tags: envTags
   }
   dependsOn: [
     opsDatabaseUrlAccess
-    opsDirectUrlAccess
   ]
 }
 
@@ -780,7 +772,7 @@ module targetSmokeJob 'modules/container-app-job.bicep' = {
     keyVaultSecretEnv: [
       { name: 'CRON_SECRET', keyVaultUrl: cronSecretSecret.properties.secretUri }
       { name: 'ADMIN_PASSWORD', keyVaultUrl: adminPasswordSecret.properties.secretUri }
-      { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'DIRECT_URL', keyVaultUrl: opsDirectUrlAccess.outputs.directUrlSecretUri }
       { name: 'POSTHOG_API_KEY', keyVaultUrl: posthogApiKeySecret.properties.secretUri }
       { name: 'DEPLOYMENT_APPROVAL_SECRET', keyVaultUrl: deploymentApprovalSecretSecret.properties.secretUri }
       { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
@@ -790,7 +782,6 @@ module targetSmokeJob 'modules/container-app-job.bicep' = {
   dependsOn: [
     opsCronSecretAccess
     opsAdminPasswordAccess
-    opsDirectUrlAccess
     opsPosthogApiKeyAccess
     opsDeploymentApprovalSecretAccess
   ]
@@ -822,7 +813,7 @@ module activationCheckJob 'modules/container-app-job.bicep' = {
     ])
     keyVaultSecretEnv: [
       { name: 'CRON_SECRET', keyVaultUrl: cronSecretSecret.properties.secretUri }
-      { name: 'DIRECT_URL', keyVaultUrl: directUrlSecret.properties.secretUri }
+      { name: 'DIRECT_URL', keyVaultUrl: opsDirectUrlAccess.outputs.directUrlSecretUri }
       { name: 'DEPLOYMENT_APPROVAL_SECRET', keyVaultUrl: deploymentApprovalSecretSecret.properties.secretUri }
       { name: 'EVIDENCE_SIGNING_PRIVATE_KEY', keyVaultUrl: evidenceSigningKeySecret.properties.secretUri }
     ]
@@ -830,7 +821,6 @@ module activationCheckJob 'modules/container-app-job.bicep' = {
   }
   dependsOn: [
     opsCronSecretAccess
-    opsDirectUrlAccess
     opsDeploymentApprovalSecretAccess
   ]
 }
