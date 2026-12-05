@@ -157,11 +157,11 @@ describe("harness integrity CI wiring", () => {
     expect(pkg.devDependencies.yaml).toBeDefined();
   });
 
-  it("adds a read-only Harness integrity job pinned to gh-aw v0.81.6", () => {
+  it("adds a read-only Harness integrity job pinned to gh-aw v1.2.2", () => {
     expect(ci).toContain("harness-integrity:");
     expect(ci).toContain("name: Harness integrity");
-    expect(ci).toContain("github/gh-aw-actions/setup-cli@v0.81.6");
-    expect(ci).toContain("version: v0.81.6");
+    expect(ci).toContain("github/gh-aw-actions/setup-cli@v1.2.2");
+    expect(ci).toContain("version: v1.2.2");
     expect(ci).toContain("run: npm run harness:check");
 
     // The job is read-only and carries no secrets — assert on parsed YAML.
@@ -179,6 +179,6 @@ describe("harness integrity CI wiring", () => {
 
   it("matches the gh-aw version used by copilot-setup-steps", () => {
     const setup = read(".github/workflows/copilot-setup-steps.yml");
-    expect(setup).toContain("v0.81.6");
+    expect(setup).toContain("v1.2.2");
   });
 });

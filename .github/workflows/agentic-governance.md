@@ -30,9 +30,9 @@ pre-agent-steps:
     with:
       node-version-file: .nvmrc
   - name: Install pinned MonitorOps CLI
-    uses: github/gh-aw-actions/setup-cli@ba6380cc6e5be5d21677bebe04d52fb48e3abec7 # v0.81.6
+    uses: github/gh-aw-actions/setup-cli@53d0749e19424a918acd82b4d140264ce48f2f14 # v1.2.2
     with:
-      version: v0.81.6
+      version: v1.2.2
   - name: Collect and validate MonitorOps snapshot
     env:
       GH_TOKEN: ${{ github.token }}

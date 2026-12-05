@@ -254,7 +254,7 @@ describe("durable intake handoffs", () => {
     const fixture = intakeFixture();
     fixture.credits.addRun(1);
     fixture.credits.api.listWorkflowRunArtifacts.mockResolvedValue({ data: { total_count: 0, artifacts: [] } });
-    await expect(intake.runFactoryIntake(fixture)).rejects.toThrow("unique latest-run");
+    await expect(intake.runFactoryIntake(fixture)).rejects.toThrow("unique own-run");
     expect(fixture.dispatch).not.toHaveBeenCalled();
   });
 
@@ -396,6 +396,13 @@ describe("machine-verified boundary merge", () => {
     for (const workflow of ["opportunity-discovery", "pm-triage", "em-planning", "rubber-duck-architecture", "implement-ticket", "pr-self-heal"]) {
       expect(fs.readFileSync(path.join(__dirname, "../../.github/workflows", `${workflow}.md`), "utf8"))
         .toContain('bots: ["github-actions[bot]"]');
+    }
+  });
+
+  it("allows intake workflows to strip the opportunity lifecycle label when advancing", () => {
+    for (const workflow of ["rubber-duck-architecture", "pm-triage", "em-planning"]) {
+      const source = fs.readFileSync(path.join(__dirname, "../../.github/workflows", `${workflow}.md`), "utf8");
+      expect(source).toMatch(/remove-labels:\s*\r?\n\s*allowed:\s*\[[^\]]*\bopportunity\b/);
     }
   });
 

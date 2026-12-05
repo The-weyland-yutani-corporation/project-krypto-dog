@@ -39,7 +39,7 @@ safe-outputs:
     allowed: [ready-for-planning, ready-for-ai-dev, needs-qa, security-review, trading-safety, ready-for-human-review, risk:routine, risk:sensitive, risk:boundary, blocked]
     max: 5
   remove-labels:
-    allowed: [needs-rubber-duck, ready-for-planning, ready-for-ai-dev, risk:routine, risk:sensitive, risk:boundary]
+    allowed: [opportunity, needs-rubber-duck, ready-for-planning, ready-for-ai-dev, risk:routine, risk:sensitive, risk:boundary]
     max: 5
   noop:
     report-as-issue: false
@@ -67,7 +67,8 @@ For an issue, verify it descends from the repository-authorized
 `factory:autonomous-goal` matching `.github/agentic-policy.json` and stays
 inside the goal scope/risk ceiling. Apply `ready-for-ai-dev` only when the
 readiness contract is complete and exactly one risk label is present. Remove
-superseded state/risk labels when advancing it.
+superseded state/risk labels (including `opportunity` alongside `needs-rubber-duck`)
+when advancing it so the issue keeps a single lifecycle label.
 Approval is an automated review decision, not a request for human approval.
 If the work needs decomposition, advance it to `ready-for-planning`.
 

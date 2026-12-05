@@ -146,6 +146,287 @@ describe("bounded native credit ledger", () => {
   });
 });
 
+describe("complete own-run native credit evidence", () => {
+  it.each(listSourceWorkflowIds())("supports the pinned native job contract for %s", async (id) => {
+    const fixture = creditFixture(`${id}.lock.yml`);
+    fixture.addRun(0, { conclusion: "skipped" });
+    expect(await admit(fixture)).toMatchObject({ allowed: true, total: 0, limit: 20000 });
+    expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it("sums each rolling-window run's own immutable usage artifact independently across agent and detection", async () => {
+    const fixture = creditFixture("code-review.lock.yml", "o/r", "2026-10-26T19:24:57.636Z");
+    fixture.addRun(2101.3861249999995, {
+      id: 40239760655, created_at: "2026-10-25T22:20:00Z", updated_at: "2026-10-25T22:32:22Z",
+    }, 10.5);
+    fixture.addRun(1440.0716, {
+      id: 40243295833, created_at: "2026-10-25T23:00:00Z", updated_at: "2026-10-25T23:19:16Z",
+    }, 0);
+    fixture.addRun(106.4775, {
+      id: 40266888701, created_at: "2026-10-26T04:01:03Z", updated_at: "2026-10-26T04:06:11Z",
+    }, 2.25);
+    const decision = await admit(fixture);
+    expect(decision).toMatchObject({ allowed: true, limit: 20000, retryAfter: null });
+    expect(decision.total).toBeCloseTo(3660.685225, 6);
+    expect(fixture.api.downloadArtifact).toHaveBeenCalledTimes(3);
+    expect(fixture.api.listJobsForWorkflowRunAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      run_id: 40266888701, attempt_number: 1, per_page: 100, page: 1,
+    }));
+  });
+
+  it("supports fallback agent_usage.jsonl/json and retry upload steps in v1.2.2", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(15);
+    const conclusion = fixture.jobs.get(run.id)!.find((job) => job.name === "conclusion")!;
+    const primary = conclusion.steps.find((step) => step.name === "Upload usage artifact")!;
+    primary.conclusion = "failure";
+    conclusion.steps.push({
+      name: "Retry upload usage artifact", number: 12, status: "completed", conclusion: "success",
+      started_at: primary.started_at, completed_at: primary.completed_at,
+    });
+    const detection = fixture.jobs.get(run.id)!.find((job) => job.name === "detection")!;
+    detection.conclusion = "skipped";
+    detection.steps = [];
+    fixture.setUsage(run.id, {
+      "aw_info.json": JSON.stringify({ run_id: run.id }),
+      "agent_usage.jsonl": `${JSON.stringify({ provider: "copilot", ai_credits: 15 })}\n`,
+    });
+    expect(await admit(fixture)).toMatchObject({ allowed: true, total: 15 });
+  });
+
+  it("uses complete native non-execution proof for the skipped/no-artifact Trading Safety shape", async () => {
+    const fixture = creditFixture("trading-safety-review.lock.yml", "o/r", "2026-10-26T19:24:57.636Z");
+    fixture.addRun(12, {
+      id: 40239760619, created_at: "2026-10-25T22:20:00Z", updated_at: "2026-10-25T22:32:22Z",
+    });
+    const skipped = fixture.addRun(0, {
+      id: 40274547693, conclusion: "skipped",
+      created_at: "2026-10-26T05:30:06Z", updated_at: "2026-10-26T05:30:07Z",
+    });
+    for (const job of fixture.jobs.get(skipped.id)!) {
+      // Native skipped jobs can report completion one second before their synthetic start.
+      job.started_at = "2026-10-26T05:30:07Z";
+      job.completed_at = "2026-10-26T05:30:06Z";
+    }
+    expect(fixture.jobs.get(skipped.id)).toHaveLength(7);
+    expect(fixture.artifacts.get(skipped.id)).toEqual([]);
+    expect(await admit(fixture)).toMatchObject({ allowed: true, total: 12 });
+    expect(fixture.api.downloadArtifact).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a recorded zero only when the complete inventory proves both model jobs skipped", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(0);
+    for (const job of fixture.jobs.get(run.id)!) {
+      if (["agent", "detection"].includes(job.name)) {
+        job.conclusion = "skipped";
+        job.steps = [];
+      }
+    }
+    fixture.setUsage(run.id, { "aw_info.json": JSON.stringify({ run_id: run.id }) });
+    expect(await admit(fixture)).toMatchObject({ allowed: true, total: 0 });
+  });
+
+  it("does not infer zero from a skipped run conclusion or unavailable/zero usage record", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(0);
+    await expect(admit(fixture)).rejects.toThrow("native execution evidence");
+    fixture.setUsage(run.id, {
+      "agent_usage.jsonl": '{"provider":"unknown"}\n',
+      "detection/token_usage.jsonl": '{"ai_credits_this_response":0}\n',
+    });
+    await expect(admit(fixture)).rejects.toThrow("no complete AIC observations");
+    run.conclusion = "skipped";
+    fixture.artifacts.set(run.id, []);
+    await expect(admit(fixture)).rejects.toThrow("own-run native usage artifact");
+  });
+
+  it.each(["agent", "detection"])("rejects a %s artifact that contradicts skipped model jobs", async (name) => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(0, { conclusion: "skipped" });
+    const artifact = fixture.setUsage(run.id, { "aw_info.json": JSON.stringify({ run_id: run.id }) });
+    artifact.name = name;
+    await expect(admit(fixture)).rejects.toThrow("conflict with native non-execution");
+    expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it("counts a failed run when its native usage capture and own archive are complete", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(123, { conclusion: "failure" });
+    fixture.jobs.get(run.id)!.find((job) => job.name === "agent")!.conclusion = "failure";
+    expect(await admit(fixture)).toMatchObject({ allowed: true, total: 123 });
+  });
+
+  it("rejects missing own-run usage archive, mismatched aw_info run_id, and conflicting request_ids", async () => {
+    const fixture = creditFixture();
+    const older = fixture.addRun(10);
+    const newer = fixture.addRun(20);
+    fixture.artifacts.set(older.id, []);
+    await expect(admit(fixture)).rejects.toThrow("own-run native usage artifact");
+
+    fixture.setUsage(older.id, {
+      "aw_info.json": JSON.stringify({ run_id: newer.id }),
+      "agent/token_usage.jsonl": '{"request_id":"r1","ai_credits_this_response":10}\n',
+      "detection/token_usage.jsonl": '{"request_id":"d1","ai_credits_this_response":0}\n',
+    });
+    await expect(admit(fixture)).rejects.toThrow("does not match its run");
+
+    fixture.setUsage(older.id, {
+      "aw_info.json": JSON.stringify({ run_id: older.id }),
+      "agent/token_usage.jsonl": '{"request_id":"r1","ai_credits_this_response":10}\n{"request_id":"r1","ai_credits_this_response":12}\n',
+      "detection/token_usage.jsonl": '{"request_id":"d1","ai_credits_this_response":0}\n',
+    });
+    await expect(admit(fixture)).rejects.toThrow("conflicting entries");
+  });
+
+  it("rejects usage files that contradict skipped detection or missing component evidence", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(10);
+    fixture.setUsage(run.id, {
+      "aw_info.json": JSON.stringify({ run_id: run.id }),
+      "agent/token_usage.jsonl": '{"request_id":"r1","ai_credits_this_response":10}\n',
+    });
+    await expect(admit(fixture)).rejects.toThrow("missing detection component evidence");
+
+    const detection = fixture.jobs.get(run.id)!.find((job) => job.name === "detection")!;
+    detection.conclusion = "skipped";
+    detection.steps = [];
+    fixture.setUsage(run.id, {
+      "aw_info.json": JSON.stringify({ run_id: run.id }),
+      "agent/token_usage.jsonl": '{"request_id":"r1","ai_credits_this_response":10}\n',
+      "detection/token_usage.jsonl": '{"request_id":"d1","ai_credits_this_response":1}\n',
+    });
+    await expect(admit(fixture)).rejects.toThrow("skipped detection job");
+  });
+
+  it.each(["success", "skipped"])("rejects unprovable reruns even when this attempt is %s", async (conclusion) => {
+    const fixture = creditFixture();
+    fixture.addRun(10, { run_attempt: 2, conclusion });
+    await expect(admit(fixture)).rejects.toThrow("current-attempt");
+    expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: 0 }, { run_id: 999 }, { run_attempt: 2 }, { head_sha: "b".repeat(40) },
+    { name: "unrecognized" }, { status: "in_progress" }, { conclusion: null },
+  ])("rejects foreign, ambiguous or incomplete native job evidence: %j", async (change) => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(0, { conclusion: "skipped" });
+    Object.assign(fixture.jobs.get(run.id)![0], change);
+    await expect(admit(fixture)).rejects.toThrow("Native credit jobs");
+    expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it("rejects omitted agent jobs, duplicate jobs and truncated native job inventories", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(0, { conclusion: "skipped" });
+    const jobs = fixture.jobs.get(run.id)!;
+    fixture.api.listJobsForWorkflowRunAttempt.mockResolvedValue({
+      data: { total_count: jobs.length - 1, jobs: jobs.filter((job) => job.name !== "agent") },
+    });
+    await expect(admit(fixture)).rejects.toThrow("job inventory");
+    fixture.api.listJobsForWorkflowRunAttempt.mockResolvedValue({
+      data: { total_count: jobs.length, jobs: [...jobs.slice(1), jobs[1]] },
+    });
+    await expect(admit(fixture)).rejects.toThrow("Native credit jobs");
+    fixture.api.listJobsForWorkflowRunAttempt.mockResolvedValue({
+      data: { total_count: 101, jobs },
+    });
+    await expect(admit(fixture)).rejects.toThrow("job inventory");
+  });
+
+  it("rejects non-execution claims with recorded job steps or an unskipped detection job", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(0, { conclusion: "skipped" });
+    const jobs = fixture.jobs.get(run.id)!;
+    jobs[0].steps = [{
+      name: "unexpected", number: 1, status: "completed", conclusion: "success",
+      started_at: run.created_at, completed_at: run.updated_at,
+    }];
+    await expect(admit(fixture)).rejects.toThrow("Native credit jobs");
+    jobs[0].steps = [];
+    jobs.find((job) => job.name === "detection")!.conclusion = "success";
+    await expect(admit(fixture)).rejects.toThrow("own-run native usage artifact");
+  });
+
+  it.each([
+    ["agent", "Parse token usage for step summary"],
+    ["agent", "Upload agent artifacts"],
+    ["detection", "Parse threat detection token usage for step summary"],
+    ["conclusion", "Download agent output artifact"],
+    ["conclusion", "Collect usage artifact files"],
+    ["conclusion", "Upload usage artifact"],
+  ])("requires successful %s capture: %s", async (jobName, stepName) => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(10);
+    const job = fixture.jobs.get(run.id)!.find((candidate) => candidate.name === jobName)!;
+    const step = job.steps.find((candidate) => candidate.name === stepName)!;
+    step.conclusion = "failure";
+    await expect(admit(fixture)).rejects.toThrow(`successful ${stepName}`);
+    expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing, duplicated and out-of-run producer steps", async () => {
+    const fixture = creditFixture();
+    const run = fixture.addRun(10);
+    const job = fixture.jobs.get(run.id)!.find((candidate) => candidate.name === "conclusion")!;
+    const collect = job.steps.find((step) => step.name === "Collect usage artifact files")!;
+    job.steps = job.steps.filter((step) => step !== collect);
+    await expect(admit(fixture)).rejects.toThrow("successful Collect");
+    job.steps.push(collect, { ...collect, number: 99 });
+    await expect(admit(fixture)).rejects.toThrow("successful Collect");
+    job.steps.pop();
+    collect.started_at = "2026-10-24T00:00:00Z";
+    await expect(admit(fixture)).rejects.toThrow("successful Collect");
+  });
+
+  it("allows only the native second-precision upload timestamp tolerance", async () => {
+    const fixture = creditFixture();
+    fixture.addRun(10);
+    fixture.artifact.updated_at = "2026-10-25T14:00:57.999Z";
+    expect(await admit(fixture)).toMatchObject({ allowed: true, total: 10 });
+    fixture.artifact.updated_at = "2026-10-25T14:00:58.000Z";
+    await expect(admit(fixture)).rejects.toThrow("upload step");
+  });
+
+  it("bounds the parsed cache row inventory before accepting a ledger", () => {
+    const rows = Array.from({ length: 5001 }, (_, index) =>
+      JSON.stringify({ run_id: index + 1, aic: 1, timestamp: CREDIT_NOW }));
+    expect(() => credit.readCreditCache(rows.join("\n"), [])).toThrow("row bound");
+  });
+
+  it("requires digest-verified archive bytes, not just a correctly named artifact", async () => {
+    const fixture = creditFixture();
+    fixture.addRun(10);
+    const bytes = fixture.archives.get(fixture.artifact.id)!;
+    bytes[35] ^= 1;
+    await expect(admit(fixture)).rejects.toThrow("digest or size");
+  });
+
+  it("rejects a partial or oversized artifact inventory rather than searching an unbounded history", async () => {
+    const fixture = creditFixture();
+    fixture.addRun(10);
+    for (const total_count of [2, 101]) {
+      fixture.api.listWorkflowRunArtifacts.mockResolvedValue({ data: { total_count, artifacts: [fixture.artifact] } });
+      await expect(admit(fixture)).rejects.toThrow("artifact inventory");
+    }
+    expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it("rechecks older runs as well as the latest run after reading evidence", async () => {
+    const fixture = creditFixture();
+    fixture.addRun(10);
+    fixture.addRun(20);
+    const original = fixture.api.listWorkflowRuns.getMockImplementation()!;
+    let reads = 0;
+    fixture.api.listWorkflowRuns.mockImplementation(async (params) => {
+      if (params.created && ++reads === 2) fixture.runs[0].run_attempt = 2;
+      return original(params);
+    });
+    expect(await admit(fixture)).toMatchObject({ allowed: false, reason: "credit-history-changed" });
+  });
+});
+
 describe("controller credit admission", () => {
   it("admits empty native history without inventing a usage artifact", async () => {
     const fixture = creditFixture();
@@ -291,12 +572,17 @@ describe("controller credit admission", () => {
   });
 
   it.each([
-    { expired: true }, { size_in_bytes: 262145 }, { id: 0 }, { workflow_run: { id: 9999 } },
-  ])("rejects invalid latest-cache provenance: %j", async (change) => {
+    { expired: true }, { size_in_bytes: 2097153 }, { id: 0 }, { workflow_run: { id: 9999 } },
+    { digest: null }, { digest: `sha256:${"g".repeat(64)}` },
+    { workflow_run: { id: 100, repository_id: 99, head_repository_id: 7, head_sha: "a".repeat(40) } },
+    { workflow_run: { id: 100, repository_id: 7, head_repository_id: 99, head_sha: "a".repeat(40) } },
+    { workflow_run: { id: 100, repository_id: 7, head_repository_id: 7, head_sha: "b".repeat(40) } },
+    { created_at: "2026-10-24T00:00:00Z" }, { updated_at: "2026-10-26T00:00:00Z" },
+  ])("rejects invalid own-run usage provenance: %j", async (change) => {
     const fixture = creditFixture();
     fixture.addRun(10);
     Object.assign(fixture.artifact, change);
-    await expect(admit(fixture)).rejects.toThrow("cache artifact");
+    await expect(admit(fixture)).rejects.toThrow("usage artifact");
     expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
   });
 
@@ -304,11 +590,11 @@ describe("controller credit admission", () => {
     const fixture = creditFixture();
     fixture.addRun(10);
     fixture.api.listWorkflowRunArtifacts.mockResolvedValue({ data: { total_count: 0, artifacts: [] } });
-    await expect(admit(fixture)).rejects.toThrow("unique latest-run");
+    await expect(admit(fixture)).rejects.toThrow("unique own-run");
     fixture.api.listWorkflowRunArtifacts.mockResolvedValue({
       data: { total_count: 2, artifacts: [fixture.artifact, { ...fixture.artifact, id: 902 }] },
     });
-    await expect(admit(fixture)).rejects.toThrow("unique latest-run");
+    await expect(admit(fixture)).rejects.toThrow("unique own-run");
     expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
   });
 
@@ -316,7 +602,7 @@ describe("controller credit admission", () => {
     const fixture = creditFixture();
     fixture.addRun(10);
     fixture.api.downloadArtifact.mockRejectedValue(new Error("https://example.invalid/private?sig=secret"));
-    await expect(admit(fixture)).rejects.toThrow(/^Native credit cache download failed; no dispatch is admitted\.$/);
+    await expect(admit(fixture)).rejects.toThrow(/^Native credit usage download failed; no dispatch is admitted\.$/);
   });
 
   it("does not retry an uncertain API read within the controller pass", async () => {
@@ -373,6 +659,14 @@ describe("controller credit admission", () => {
     fixture.addRun(10);
     fixture.addRun(10, { workflow_id: 99 });
     await expect(admit(fixture)).rejects.toThrow("mixes workflow identities");
+    expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it("requires one native repository identity across the full usage window", async () => {
+    const fixture = creditFixture();
+    fixture.addRun(10);
+    fixture.addRun(10, { repository: { id: 99, full_name: "o/r" } });
+    await expect(admit(fixture)).rejects.toThrow("mixes repository identities");
     expect(fixture.api.downloadArtifact).not.toHaveBeenCalled();
   });
 

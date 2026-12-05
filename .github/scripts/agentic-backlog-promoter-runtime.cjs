@@ -251,16 +251,18 @@ async function applyPromotion({ github, owner, repo, promotion, goalMilestoneNum
     }
   }
 
-  try {
-    await github.rest.issues.addLabels({
-      owner,
-      repo,
-      issue_number: issueNumber,
-      labels: promotion.plan.addLabels,
-    });
-  } catch (error) {
-    core.warning(`Failed to label issue #${issueNumber}: ${describeError(error)}.`);
-    return { ok: false, reason: "add-labels-failed" };
+  if (Array.isArray(promotion.plan.addLabels) && promotion.plan.addLabels.length > 0) {
+    try {
+      await github.rest.issues.addLabels({
+        owner,
+        repo,
+        issue_number: issueNumber,
+        labels: promotion.plan.addLabels,
+      });
+    } catch (error) {
+      core.warning(`Failed to label issue #${issueNumber}: ${describeError(error)}.`);
+      return { ok: false, reason: "add-labels-failed" };
+    }
   }
 
   return { ok: true };
@@ -305,8 +307,12 @@ function renderReport({ mode, controlReason, goalReason, goal, plan, candidatesB
       const candidate = candidatesByNumber.get(promotion.number);
       const status = applied.get(promotion.number);
       const suffix = status && status.ok === false ? ` — **failed: ${status.reason}**` : "";
+      const changes = [
+        ...(promotion.plan.addLabels || []).map((label) => `\`${label}\``),
+        ...(promotion.plan.milestone ? [`milestone \`${promotion.plan.milestone}\``] : []),
+      ].join(", ");
       lines.push(
-        `- #${promotion.number} ${candidate ? candidate.title : ""} → \`${promotion.plan.addLabels.join("`, `")}\`${suffix}`,
+        `- #${promotion.number} ${candidate ? candidate.title : ""} → ${changes}${suffix}`,
       );
     }
   }

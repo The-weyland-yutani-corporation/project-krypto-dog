@@ -38,7 +38,7 @@ import { spawnSync } from "node:child_process";
 import { REPO_ROOT, WORKFLOWS_DIR, listSourceWorkflowIds } from "./agentic/frontmatter";
 import { generatedArtifactSignature } from "./agentic/generated-artifact-signature";
 
-const PINNED_GH_AW = "v0.81.6";
+const PINNED_GH_AW = "v1.2.2";
 const COMPILE_REMEDIATION = "npm run agentic:compile";
 const GENERATED_SUPPORT_FILES = [
   "agentic_commands.yml",

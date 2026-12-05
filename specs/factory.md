@@ -35,16 +35,28 @@
   audits or completed exact-head CI. Delegated scopes must not overlap, and
   complete diff coverage and verdict quality remain required. Budget exhaustion
   blocks review; it never authorizes an alternate run, weaker review, or merge.
-- GH-AW v0.81.6 skips its native daily-credit guard for `workflow_dispatch`.
-  Trusted queue, intake and PR controllers therefore check recorded credits
-  before claiming work, minting a dispatch receipt or requesting an agent run.
-  Limits come from their trusted checkout's workflow frontmatter, not a second
-  policy list. The check follows GH-AW's rolling 24-hour run-creation window
-  and recorded usage threshold; it is not a hard account-billing cap.
-  Complete native run history and its latest immutable usage cache are required.
-  Missing, malformed, expired or ambiguous evidence fails rather than implying
-  zero usage. Outstanding runs defer further work, including runs older than
-  the credit window. Each workflow is admitted at most once per controller
+- GH-AW v1.2.2 skips its native daily-credit guard for manual `workflow_dispatch`
+  without `aw_context` and dispatches carrying slash/label contexts. Trusted queue,
+  intake and PR controllers therefore check recorded credits before claiming work,
+  minting a dispatch receipt or requesting an agent run. Limits come from their
+  trusted checkout's workflow frontmatter, not a second policy list. The check
+  follows GH-AW's rolling 24-hour run-creation window and recorded usage
+  threshold; it is not a hard account-billing cap. Complete native run history
+  and each run's own immutable `usage` artifact are required. Admission verifies
+  the native SHA256, repository/run/head binding, successful usage capture/upload
+  steps, and per-component (`agent`, `detection`) AIC usage observations matching
+  the pinned compiler contract. Zero usage requires a complete current-attempt
+  native job inventory matching the trusted pinned lock, with both model jobs
+  (`agent` and `detection`) skipped and no recorded steps. Contradictory model
+  or usage artifacts also block zero-usage proof. A skipped run conclusion,
+  missing artifact, or unavailable telemetry record alone is not proof. Prior
+  reruns remain unprovable because single-attempt archives do not cover prior
+  attempts. Native inventories, archives, decompression and usage rows are
+  bounded. Missing, malformed, expired or ambiguous evidence fails rather than
+  implying zero usage. Every window run is rechecked before an allowed result.
+  This verifies complete coverage of native recorded usage, not otherwise
+  unreported billing charges. Outstanding runs defer further work, including runs
+  older than the credit window. Each workflow is admitted at most once per controller
   pass; uncertain reads or dispatches are not replayed in that pass.
   Credit exhaustion leaves work unclaimed and creates no review receipt or
   repair label. A later scheduled pass rechecks admission without clearing a
@@ -61,6 +73,22 @@
   current claim, scope, review and receipt verification before the mutation.
   GitHub branch protection remains effective. Forks are outside unattended
   same-repository delivery. Explicit review vetoes and emergency stops remain.
+- Reconciliation and the isolated merge publisher require native
+  `closingIssuesReferences` evidence bound to the repository, PR identity,
+  and exact head. Both keyword-derived and manually linked associations are
+  included; body references, negation, and review receipts cannot substitute
+  for a complete empty native connection. Nonempty, missing, malformed,
+  partial, inaccessible, or mismatched evidence blocks publication, records
+  a PR comment and the existing blocking label, and fails the controller
+  operation. Reporting failures also fail closed; an existing block is not
+  automatically cleared.
+  The publisher repeats this read with its own credential immediately before
+  its SHA-bound merge, after the other final checks. Squash title and message
+  contain only controller-generated text and the checked PR number/head,
+  never PR or original-commit text. GitHub does not atomically bind association
+  reads to the merge mutation: an association change after the last read
+  remains a race. These checks do not prove operational restoration or
+  replace lifecycle-owned issue completion after deployment evidence.
 - Repairs are capped and restricted to the existing issue scope. Exhausted or
   unsafe work is reported rather than deleting tests or weakening checks.
 - Exact-SHA development/deployment evidence is separate from a successful

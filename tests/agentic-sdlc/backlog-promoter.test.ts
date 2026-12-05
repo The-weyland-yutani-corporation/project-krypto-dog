@@ -225,12 +225,58 @@ describe("backlog promoter decision core", () => {
     }
   });
 
-  it("leaves issues already ready untouched", () => {
+  it("leaves issues already ready with goal milestone and risk label untouched", () => {
     const ready = promoter.evaluatePromotion(
-      baseCandidate({ labels: ["agentic-factory", "ready-for-ai-dev"] }),
+      baseCandidate({
+        labels: ["agentic-factory", "ready-for-ai-dev", "risk:routine"],
+        milestone: "v2.1 Safety and Correctness",
+      }),
       baseConfig(),
     );
+    expect(ready.promotable).toBe(false);
     expect(ready.reasons).toContain("already-ready");
+  });
+
+  it("binds missing goal milestone on a complete ready-for-ai-dev leaf issue from EM planning", () => {
+    const ready = promoter.evaluatePromotion(
+      baseCandidate({
+        labels: ["agentic-factory", "ready-for-ai-dev", "risk:routine"],
+        milestone: null,
+      }),
+      baseConfig(),
+    );
+    expect(ready.promotable).toBe(true);
+    expect(ready.reasons).toEqual([]);
+    expect(ready.plan.addLabels).toEqual([]);
+    expect(ready.plan.removeLabels).toEqual([]);
+    expect(ready.plan.milestone).toBe("v2.1 Safety and Correctness");
+  });
+
+  it("binds missing milestone and risk label on a ready-for-ai-dev issue without re-adding ready-for-ai-dev", () => {
+    const ready = promoter.evaluatePromotion(
+      baseCandidate({
+        labels: ["agentic-factory", "ready-for-ai-dev"],
+        milestone: null,
+      }),
+      baseConfig(),
+    );
+    expect(ready.promotable).toBe(true);
+    expect(ready.plan.addLabels).toEqual(["risk:routine"]);
+    expect(ready.plan.removeLabels).toEqual([]);
+    expect(ready.plan.milestone).toBe("v2.1 Safety and Correctness");
+  });
+
+  it("rejects an incomplete ready-for-ai-dev issue rather than binding a milestone", () => {
+    const incomplete = promoter.evaluatePromotion(
+      baseCandidate({
+        labels: ["agentic-factory", "ready-for-ai-dev", "risk:routine"],
+        milestone: null,
+        hasValidationPlan: false,
+      }),
+      baseConfig(),
+    );
+    expect(incomplete.promotable).toBe(false);
+    expect(incomplete.reasons).toContain("readiness-incomplete:hasValidationPlan");
   });
 
   it("skips non-leaf issues and issues with open work", () => {

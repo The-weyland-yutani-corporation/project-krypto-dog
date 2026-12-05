@@ -176,6 +176,7 @@ function evaluatePromotion(candidate, config) {
   const lifecycleLabels = labels.filter((label) => LIFECYCLE_STATE_VALUES.includes(label));
   const blockingLabels = labels.filter((label) => BLOCKING_QUEUE_LABELS.includes(label));
   let lifecycleToRemove = [];
+  let alreadyHasReadyLabel = false;
 
   if (blockingLabels.length > 0) {
     reasons.push("blocked-by-label");
@@ -183,7 +184,10 @@ function evaluatePromotion(candidate, config) {
     reasons.push("conflicting-lifecycle-labels");
   } else if (lifecycleLabels.length === 1) {
     if (lifecycleLabels[0] === QUEUE_READY_LABEL) {
-      reasons.push("already-ready");
+      // Planning agents can apply `ready-for-ai-dev` via safe outputs without
+      // setting a GitHub milestone; let the milestone/risk checks decide
+      // whether binding is still needed or the issue is already fully ready.
+      alreadyHasReadyLabel = true;
     } else if (!PROMOTABLE_FROM_STATES.includes(lifecycleLabels[0])) {
       // Later lifecycle states are in-flight work owned elsewhere in the
       // factory, even where the transition table would permit the move.
@@ -281,6 +285,18 @@ function evaluatePromotion(candidate, config) {
     reasons.push("already-has-open-session");
   }
 
+  const addLabels = [];
+  if (!alreadyHasReadyLabel) {
+    addLabels.push(QUEUE_READY_LABEL);
+  }
+  if (existingRiskLabels.length === 0 && effectiveRiskTier !== null) {
+    addLabels.push(effectiveRiskTier);
+  }
+
+  if (alreadyHasReadyLabel && addLabels.length === 0 && milestoneToSet === null) {
+    reasons.push("already-ready");
+  }
+
   if (reasons.length > 0) {
     return {
       number: candidate.number,
@@ -289,11 +305,6 @@ function evaluatePromotion(candidate, config) {
       bucket: classifyBucket(reasons),
       plan: null,
     };
-  }
-
-  const addLabels = [QUEUE_READY_LABEL];
-  if (existingRiskLabels.length === 0 && effectiveRiskTier !== null) {
-    addLabels.push(effectiveRiskTier);
   }
 
   return {

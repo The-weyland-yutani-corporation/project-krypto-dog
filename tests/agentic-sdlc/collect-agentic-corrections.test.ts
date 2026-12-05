@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parse as parseYaml } from "yaml";
 
 const root = path.resolve(__dirname, "../..");
 const collectorPath = path.join(
@@ -678,15 +679,45 @@ describe("corrections — agentic-corrections workflow contract", () => {
     ]) {
       expect(frontmatter).not.toContain(forbidden);
     }
-    expect(lock).toContain("create_issue");
-    expect(lock).not.toContain('"create_pull_request":');
-    expect(lock).not.toContain('"push_to_pull_request_branch":');
-    expect(lock).not.toContain('"add_labels":');
-    expect(lock).not.toContain('"update_issue":');
+    const parsedLock = parseYaml(lock) as {
+      jobs: {
+        safe_outputs: {
+          steps: Array<{ env?: Record<string, string> }>;
+        };
+      };
+    };
+    const handlerConfigRaw = parsedLock.jobs.safe_outputs.steps.find(
+      (step) => step.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG,
+    )?.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG;
+    const handlerConfig = JSON.parse(handlerConfigRaw ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    expect(handlerConfig.create_issue).toBeDefined();
+    expect(handlerConfig.create_pull_request).toBeUndefined();
+    expect(handlerConfig.push_to_pull_request_branch).toBeUndefined();
+    expect(handlerConfig.add_labels).toBeUndefined();
+    expect(handlerConfig.update_issue).toBeUndefined();
   });
 
   it("compiles to a single create-issue safe output (max 1)", () => {
-    expect(lock).toContain('"max":1');
-    expect(lock).toContain('"title_prefix":"[factory-corrections] "');
+    const parsedLock = parseYaml(lock) as {
+      jobs: {
+        safe_outputs: {
+          steps: Array<{ env?: Record<string, string> }>;
+        };
+      };
+    };
+    const handlerConfigRaw = parsedLock.jobs.safe_outputs.steps.find(
+      (step) => step.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG,
+    )?.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG;
+    const handlerConfig = JSON.parse(handlerConfigRaw ?? "{}") as Record<
+      string,
+      { max?: number; title_prefix?: string }
+    >;
+    expect(handlerConfig.create_issue?.max).toBe(1);
+    expect(handlerConfig.create_issue?.title_prefix).toBe(
+      "[factory-corrections] ",
+    );
   });
 });

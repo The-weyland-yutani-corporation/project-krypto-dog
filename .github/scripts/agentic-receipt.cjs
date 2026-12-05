@@ -75,4 +75,99 @@ async function loadRunReceipt({ github, owner, repo, run, headSha }) {
   return receipt;
 }
 
-module.exports = { readSingleFileArchive, readReceiptArchive, loadRunArchive, loadRunReceipt };
+function isSafeArchiveEntryPath(entryPath) {
+  if (typeof entryPath !== "string" || entryPath.length === 0 || entryPath.length > 256 ||
+      entryPath.startsWith("/") || entryPath.includes("\\") || entryPath.includes("\0")) {
+    return false;
+  }
+  return entryPath.split("/").every((segment) =>
+    segment.length > 0 && segment !== "." && segment !== ".." && /^[a-zA-Z0-9._-]+$/.test(segment),
+  );
+}
+
+// Read an allowlisted set of bounded files from a multi-entry zip archive without
+// extracting paths to disk. Validates every entry header in the archive.
+function readArchiveFiles(data, allowedPaths, options = {}) {
+  const allow = allowedPaths instanceof Set ? allowedPaths : new Set(allowedPaths);
+  const maxArchiveSize = options.maxArchiveSize ?? 2097152;
+  const maxEntries = options.maxEntries ?? 64;
+  const maxFileSize = options.maxFileSize ?? 524288;
+  const maxTotalSize = options.maxTotalSize ?? 2097152;
+  if (allow.size === 0 || [...allow].some((item) => !isSafeArchiveEntryPath(item)) ||
+      !Number.isSafeInteger(maxArchiveSize) || maxArchiveSize < 22 || maxArchiveSize > 2097152 ||
+      !Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > 128 ||
+      !Number.isSafeInteger(maxFileSize) || maxFileSize < 1 || maxFileSize > 524288 ||
+      !Number.isSafeInteger(maxTotalSize) || maxTotalSize < maxFileSize || maxTotalSize > 2097152) {
+    throw new Error("Invalid archive constraints.");
+  }
+  const zip = Buffer.from(data);
+  if (zip.length < 22 || zip.length > maxArchiveSize) throw new Error("Invalid archive size.");
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (end < 0 || end + 22 > zip.length ||
+      end + 22 + zip.readUInt16LE(end + 20) !== zip.length ||
+      zip.readUInt16LE(end + 4) !== 0 || zip.readUInt16LE(end + 6) !== 0) {
+    throw new Error("Invalid archive directory footer.");
+  }
+  const entryCount = zip.readUInt16LE(end + 8);
+  if (entryCount !== zip.readUInt16LE(end + 10) || entryCount < 1 || entryCount > maxEntries) {
+    throw new Error("Archive entry count is empty or exceeds bound.");
+  }
+  const directorySize = zip.readUInt32LE(end + 12);
+  const directory = zip.readUInt32LE(end + 16);
+  if (directory + directorySize !== end || directory > end) {
+    throw new Error("Invalid archive directory.");
+  }
+  const seen = new Set();
+  const files = new Map();
+  let cursor = directory;
+  let totalInflated = 0;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (cursor + 46 > end || zip.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error("Invalid archive directory entry.");
+    }
+    const flags = zip.readUInt16LE(cursor + 8);
+    const method = zip.readUInt16LE(cursor + 10);
+    const compressedSize = zip.readUInt32LE(cursor + 20);
+    const size = zip.readUInt32LE(cursor + 24);
+    const nameLength = zip.readUInt16LE(cursor + 28);
+    const extraLength = zip.readUInt16LE(cursor + 30);
+    const commentLength = zip.readUInt16LE(cursor + 32);
+    const local = zip.readUInt32LE(cursor + 42);
+    const next = cursor + 46 + nameLength + extraLength + commentLength;
+    if (next > end || (flags & ~0x0808) !== 0 || ![0, 8].includes(method)) {
+      throw new Error("Unsupported archive entry.");
+    }
+    const entryName = zip.subarray(cursor + 46, cursor + 46 + nameLength).toString("utf8");
+    const isDirectory = entryName.endsWith("/") && size === 0 && compressedSize === 0;
+    const normalized = isDirectory ? entryName.slice(0, -1) : entryName;
+    if (!isSafeArchiveEntryPath(normalized) || seen.has(entryName)) {
+      throw new Error("Unsafe or duplicate archive entry path.");
+    }
+    seen.add(entryName);
+    if (local + 30 > directory || zip.readUInt32LE(local) !== 0x04034b50) {
+      throw new Error("Invalid archive local header.");
+    }
+    const localNameLength = zip.readUInt16LE(local + 26);
+    const start = local + 30 + localNameLength + zip.readUInt16LE(local + 28);
+    if (start + compressedSize > directory ||
+        zip.readUInt16LE(local + 6) !== flags || zip.readUInt16LE(local + 8) !== method ||
+        zip.subarray(local + 30, local + 30 + localNameLength).toString("utf8") !== entryName) {
+      throw new Error("Invalid archive entry payload.");
+    }
+    if (!isDirectory && allow.has(entryName)) {
+      if (size > maxFileSize || totalInflated + size > maxTotalSize) {
+        throw new Error("Archive entry exceeds size bound.");
+      }
+      const compressed = zip.subarray(start, start + compressedSize);
+      const content = method === 0 ? compressed : inflateRawSync(compressed, { maxOutputLength: maxFileSize });
+      if (content.length !== size) throw new Error("Archive entry length mismatch.");
+      totalInflated += content.length;
+      files.set(entryName, content.toString("utf8"));
+    }
+    cursor = next;
+  }
+  if (cursor !== end) throw new Error("Invalid archive directory boundary.");
+  return files;
+}
+
+module.exports = { readSingleFileArchive, readArchiveFiles, readReceiptArchive, loadRunArchive, loadRunReceipt };
