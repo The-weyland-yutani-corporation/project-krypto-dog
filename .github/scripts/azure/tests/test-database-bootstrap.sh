@@ -65,8 +65,18 @@ function definition() {
       OPS_IMAGE_DIGEST: config.imageDigest,
     } : {}),
   }).map(([name, value]) => ({ name, value }));
-  const secrets = [{ name: "direct-url", keyVaultUrl: config.directUrlSecretUri, identity }];
-  env.push({ name: "DIRECT_URL", secretRef: "direct-url" });
+  const secrets = [
+    { name: "direct-url", keyVaultUrl: config.directUrlSecretUri, identity },
+    {
+      name: "evidence-signing-private-key",
+      keyVaultUrl: config.directUrlSecretUri.replace(/direct-url$/, "evidence-signing-key"),
+      identity,
+    },
+  ];
+  env.push(
+    { name: "DIRECT_URL", secretRef: "direct-url" },
+    { name: "EVIDENCE_SIGNING_PRIVATE_KEY", secretRef: "evidence-signing-private-key" },
+  );
   if (!temporary) {
     env.push(
       { name: "DATABASE_URL", secretRef: "database-url" },

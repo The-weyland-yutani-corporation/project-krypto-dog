@@ -38,6 +38,8 @@ permissions:
 env:
   POSTGRES_ADMIN_PASSWORD_DEV: stub-inert-value
   POSTGRES_ADMIN_PASSWORD_PROD: stub-inert-value
+  EVIDENCE_SIGNING_PRIVATE_KEY_DEV: stub-inert-value
+  EVIDENCE_SIGNING_PRIVATE_KEY_PROD: stub-inert-value
   DATABASE_URL_DEV: stub-inert-value
   DIRECT_URL_DEV: stub-inert-value
   CRON_SECRET_DEV: stub-inert-value

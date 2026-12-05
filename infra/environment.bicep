@@ -80,6 +80,10 @@ param bootstrapDatabaseAccessMode string = 'none'
 @secure()
 param bootstrapDirectUrl string = ''
 
+@description('Base64-encoded Ed25519 PKCS#8 DER private key for ops-job evidence envelope signing. Supplied at deploy time; never committed.')
+@secure()
+param evidenceSigningPrivateKey string
+
 @description('PostgreSQL compute SKU name.')
 param postgresSkuName string = 'Standard_B1ms'
 
@@ -237,6 +241,15 @@ module bootstrapDatabaseAccess 'modules/ops-database-access.bicep' = if (bootstr
   dependsOn: [
     postgres
   ]
+}
+
+module opsEvidenceSigning 'modules/ops-evidence-signing.bicep' = {
+  name: 'ops-evidence-signing'
+  params: {
+    keyVaultName: keyVault.outputs.vaultName
+    opsIdentityPrincipalId: identities.outputs.opsIdentityPrincipalId
+    evidenceSigningPrivateKey: evidenceSigningPrivateKey
+  }
 }
 
 module evidenceStorage 'modules/storage.bicep' = {

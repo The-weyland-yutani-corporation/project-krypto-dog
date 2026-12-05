@@ -182,7 +182,29 @@ storage_pna="$(az storage account show \
 storage_pna="${storage_pna%$'\r'}"
 
 if [ "${storage_pna}" = "Disabled" ]; then
-  echo "Evidence storage '${account_name}' enforces publicNetworkAccess=Disabled; retrieving SHA-256-verified post-upload evidence for '${prefix}' from Log Analytics in '${storage_rg}'."
+  echo "Evidence storage '${account_name}' enforces publicNetworkAccess=Disabled; retrieving Ed25519-authenticated post-upload evidence for '${prefix}' from Log Analytics in '${storage_rg}'."
+  signing_public_key="${EVIDENCE_SIGNING_PUBLIC_KEY:-}"
+  if [ -z "${signing_public_key}" ]; then
+    echo "EVIDENCE_SIGNING_PUBLIC_KEY is required to authenticate Log Analytics evidence when publicNetworkAccess=Disabled." >&2
+    exit 1
+  fi
+  node --input-type=module -e '
+import { createPublicKey } from "node:crypto";
+const raw = (process.env.EVIDENCE_SIGNING_PUBLIC_KEY || "").trim();
+try {
+  const key = createPublicKey({
+    key: Buffer.from(raw, "base64"),
+    format: "der",
+    type: "spki",
+  });
+  if (key.asymmetricKeyType !== "ed25519") {
+    throw new Error("Expected ed25519 public key.");
+  }
+} catch {
+  console.error("EVIDENCE_SIGNING_PUBLIC_KEY must be a valid base64-encoded Ed25519 SPKI DER public key.");
+  process.exit(1);
+}
+'
   workspaces_json="$(az monitor log-analytics workspace list \
     --resource-group "${storage_rg}" \
     --query '[].customerId' \
@@ -221,7 +243,7 @@ const query = [
   "ContainerAppConsoleLogs_CL",
   `| where ContainerName_s == "${containerName}"`,
   `| where Stream_s == "stdout"`,
-  `| where Log_s startswith "KRYPTO_EVIDENCE_V1 ${prefix} "`,
+  `| where Log_s startswith "KRYPTO_EVIDENCE_V2 ${prefix} "`,
   "| project TimeGenerated, Log_s",
   "| order by TimeGenerated asc",
 ].join("\n");
@@ -241,10 +263,15 @@ writeFileSync(outPath, JSON.stringify({ query, timespan: "PT2H" }), "utf8");
       --body "@${query_body_file}" \
       --output json > "${query_response_file}" 2> "${query_stderr_file}"; then
       parse_status="$(node --input-type=module -e '
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const [responsePath, expectedPrefix, outputPath] = process.argv.slice(1);
+const publicKey = createPublicKey({
+  key: Buffer.from((process.env.EVIDENCE_SIGNING_PUBLIC_KEY || "").trim(), "base64"),
+  format: "der",
+  type: "spki",
+});
 const payload = JSON.parse(readFileSync(responsePath, "utf8"));
 const table = Array.isArray(payload?.tables) ? payload.tables[0] : null;
 if (!table || !Array.isArray(table.columns) || !Array.isArray(table.rows)) {
@@ -256,8 +283,8 @@ if (logCol < 0) {
   console.error("Log Analytics query result is missing the Log_s column.");
   process.exit(2);
 }
-const markerPrefix = `KRYPTO_EVIDENCE_V1 ${expectedPrefix} `;
-const lineRe = /^KRYPTO_EVIDENCE_V1 (\S+) ([0-9a-f]{64}) ([1-9][0-9]*)\/([1-9][0-9]*) ([A-Za-z0-9+/=]+)$/;
+const markerPrefix = `KRYPTO_EVIDENCE_V2 ${expectedPrefix} `;
+const lineRe = /^KRYPTO_EVIDENCE_V2 (\S+) ([0-9a-f]{64}) ([1-9][0-9]*)\/([1-9][0-9]*) ([A-Za-z0-9+/=]+) ([A-Za-z0-9+/=]+)$/;
 let expectedSha = null;
 let expectedTotal = null;
 const chunks = new Map();
@@ -268,27 +295,40 @@ for (const row of table.rows) {
   if (!line.startsWith(markerPrefix)) continue;
   const match = lineRe.exec(line);
   if (!match || match[1] !== expectedPrefix) {
-    console.error("Malformed KRYPTO_EVIDENCE_V1 log record.");
-    process.exit(2);
+    // Ignore malformed/unauthenticated rows so forged Log Analytics entries
+    // cannot poison or block an authentic ops-job envelope.
+    continue;
   }
   const sha = match[2];
   const idx = Number(match[3]);
   const total = Number(match[4]);
-  const data = match[5];
-  if (total > 64 || idx < 1 || idx > total) {
-    console.error(`Invalid KRYPTO_EVIDENCE_V1 chunk bounds: ${idx}/${total}.`);
-    process.exit(2);
+  const sigB64 = match[5];
+  const data = match[6];
+  if (total > 64 || idx < 1 || idx > total) continue;
+
+  const canonical = `KRYPTO_EVIDENCE_V2\n${expectedPrefix}\n${sha}\n${idx}/${total}\n${data}`;
+  let authentic = false;
+  try {
+    authentic = verify(null, Buffer.from(canonical, "utf8"), publicKey, Buffer.from(sigB64, "base64"));
+  } catch {
+    authentic = false;
   }
+  if (!authentic) {
+    // Drop rows whose Ed25519 signature fails verification -- an attacker
+    // with the workspace shared key can neither forge nor DoS the real job.
+    continue;
+  }
+
   if (expectedSha === null) {
     expectedSha = sha;
     expectedTotal = total;
   } else if (expectedSha !== sha || expectedTotal !== total) {
-    console.error("Conflicting KRYPTO_EVIDENCE_V1 sha256 or chunk count for prefix.");
+    console.error("Conflicting authenticated KRYPTO_EVIDENCE_V2 sha256 or chunk count for prefix.");
     process.exit(2);
   }
   const existing = chunks.get(idx);
   if (existing !== undefined && existing !== data) {
-    console.error(`Conflicting duplicate KRYPTO_EVIDENCE_V1 chunk ${idx}/${total}.`);
+    console.error(`Conflicting duplicate authenticated KRYPTO_EVIDENCE_V2 chunk ${idx}/${total}.`);
     process.exit(2);
   }
   chunks.set(idx, data);
@@ -330,7 +370,7 @@ process.stdout.write("OK");
     fi
 
     if [ "$(date +%s)" -ge "${deadline}" ]; then
-      echo "Timed out after ${timeout_seconds}s waiting for verified KRYPTO_EVIDENCE_V1 log record for '${prefix}'." >&2
+      echo "Timed out after ${timeout_seconds}s waiting for authenticated KRYPTO_EVIDENCE_V2 log record for '${prefix}'." >&2
       if [ -s "${query_stderr_file}" ]; then
         cat "${query_stderr_file}" >&2
       fi

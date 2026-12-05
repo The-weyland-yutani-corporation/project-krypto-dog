@@ -1,6 +1,6 @@
 import "dotenv/config";
 
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { mkdir, open, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -71,18 +71,44 @@ function requireEnv(name: string): string {
   return value;
 }
 
-const EVIDENCE_ENVELOPE_PREFIX = "KRYPTO_EVIDENCE_V1";
+const EVIDENCE_ENVELOPE_PREFIX = "KRYPTO_EVIDENCE_V2";
 const EVIDENCE_ENVELOPE_CHUNK_SIZE = 4096;
 
+function parseEvidenceSigningPrivateKey(raw: string): KeyObject {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(
+      "EVIDENCE_SIGNING_PRIVATE_KEY must be a non-empty base64-encoded Ed25519 PKCS#8 DER key.",
+    );
+  }
+  try {
+    const key = createPrivateKey({
+      key: Buffer.from(trimmed, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    if (key.asymmetricKeyType !== "ed25519") {
+      throw new Error("Unsupported signing key algorithm.");
+    }
+    return key;
+  } catch {
+    throw new Error(
+      "EVIDENCE_SIGNING_PRIVATE_KEY must be a valid base64-encoded Ed25519 PKCS#8 DER private key.",
+    );
+  }
+}
+
 /**
- * Emits a bounded, SHA-256-verified chunked record of the uploaded report.json
- * to stdout strictly AFTER immutable WORM upload succeeds. Used by CI/CD
- * evidence verification via Log Analytics when the evidence Storage Account
- * enforces private-only networking (publicNetworkAccess: Disabled).
+ * Emits an Ed25519-signed chunked record of the uploaded report.json to stdout
+ * strictly AFTER immutable WORM upload succeeds. Each chunk's signature binds
+ * (prefix, sha256, index/total, chunk) so CI/CD can cryptographically verify
+ * authenticity from Log Analytics when evidence storage enforces
+ * publicNetworkAccess: Disabled, without trusting the Log Analytics shared key.
  */
 function emitUploadedEvidenceEnvelope(
   destinationPrefix: string,
   json: string,
+  signingKey: KeyObject,
 ): void {
   const sha256 = createHash("sha256").update(json, "utf8").digest("hex");
   const encoded = Buffer.from(json, "utf8").toString("base64");
@@ -95,8 +121,15 @@ function emitUploadedEvidenceEnvelope(
       index * EVIDENCE_ENVELOPE_CHUNK_SIZE,
       (index + 1) * EVIDENCE_ENVELOPE_CHUNK_SIZE,
     );
+    const ordinal = `${index + 1}/${totalChunks}`;
+    const canonical = `${EVIDENCE_ENVELOPE_PREFIX}\n${destinationPrefix}\n${sha256}\n${ordinal}\n${chunk}`;
+    const signature = sign(
+      null,
+      Buffer.from(canonical, "utf8"),
+      signingKey,
+    ).toString("base64");
     process.stdout.write(
-      `${EVIDENCE_ENVELOPE_PREFIX} ${destinationPrefix} ${sha256} ${index + 1}/${totalChunks} ${chunk}\n`,
+      `${EVIDENCE_ENVELOPE_PREFIX} ${destinationPrefix} ${sha256} ${ordinal} ${signature} ${chunk}\n`,
     );
   }
 }
@@ -119,6 +152,11 @@ async function main(): Promise<void> {
   // uploadEvidence, mirroring how EVIDENCE_CONTAINER_URL's own format is
   // validated there.
   const msiClientId = requireEnv("AZCOPY_MSI_CLIENT_ID");
+  const rawSigningKey = process.env.EVIDENCE_SIGNING_PRIVATE_KEY;
+  const evidenceSigningKey =
+    rawSigningKey !== undefined
+      ? parseEvidenceSigningPrivateKey(rawSigningKey)
+      : null;
 
   const reportDirectory = deriveReportDirectory({
     environmentName,
@@ -169,7 +207,9 @@ async function main(): Promise<void> {
     msiClientId,
   });
 
-  emitUploadedEvidenceEnvelope(destinationPrefix, json);
+  if (evidenceSigningKey !== null) {
+    emitUploadedEvidenceEnvelope(destinationPrefix, json, evidenceSigningKey);
+  }
 
   // A failed operation is never reported as success-shaped: exitCode is
   // set to a nonzero, distinct value (2) only *after* its failure

@@ -2,10 +2,12 @@
 # Self-test for .github/scripts/azure/download-evidence.sh covering:
 # 1. Public storage accounts continue using `az storage blob download-batch`.
 # 2. Private-only storage accounts (publicNetworkAccess == Disabled) use
-#    RG-scoped discovery and Log Analytics SHA-256-verified multi-chunk
-#    KRYPTO_EVIDENCE_V1 readback, retrying past initial SEM0100 ingestion lag.
-# 3. Tampered SHA-256, conflicting duplicate chunks, and non-ingestion REST
-#    authorization failures fail closed.
+#    RG-scoped discovery and Log Analytics Ed25519-authenticated multi-chunk
+#    KRYPTO_EVIDENCE_V2 readback, retrying past SEM0100 and ignoring forged
+#    unauthenticated rows (preventing both forgery and DoS).
+# 3. Missing public key, forged-only rows, missing resource group, storage
+#    metadata lookup failure, and non-ingestion REST auth errors fail closed.
+# 4. production-verification queries caj-<env>-target-smoke.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,14 +22,48 @@ container_url="https://stkryptodev02evid.blob.core.windows.net/evidence"
 workspace_id="27fee983-756e-4f94-af34-b811001a0bd2"
 report_json='{"operation":"preflight","passed":true,"releaseSha":"0123456789abcdef0123456789abcdef01234567"}'
 
-read -r report_sha chunk1 chunk2 < <(node --input-type=module -e '
-import { createHash } from "node:crypto";
+read -r signing_priv_b64 signing_pub_b64 wrong_priv_b64 report_sha chunk1 chunk2 < <(node --input-type=module -e '
+import { createHash, generateKeyPairSync } from "node:crypto";
 const raw = process.argv[1];
+const kp = generateKeyPairSync("ed25519");
+const wrong = generateKeyPairSync("ed25519");
+const priv = kp.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
+const pub = kp.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const wrongPriv = wrong.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
 const sha = createHash("sha256").update(raw, "utf8").digest("hex");
 const b64 = Buffer.from(raw, "utf8").toString("base64");
 const mid = Math.floor(b64.length / 2);
-process.stdout.write(`${sha} ${b64.slice(0, mid)} ${b64.slice(mid)}\n`);
+process.stdout.write(`${priv} ${pub} ${wrongPriv} ${sha} ${b64.slice(0, mid)} ${b64.slice(mid)}\n`);
 ' "${report_json}")
+
+write_signed_response() {
+  local out_file="$1" prefix="$2" priv_b64="$3" sha="$4" c1="$5" c2="$6" include_forged="${7:-0}"
+  node --input-type=module -e '
+import { createPrivateKey, sign } from "node:crypto";
+import { writeFileSync } from "node:fs";
+const [out, prefix, privB64, sha, c1, c2, includeForged] = process.argv.slice(1);
+const key = createPrivateKey({ key: Buffer.from(privB64, "base64"), format: "der", type: "pkcs8" });
+const mk = (ord, chunk) => {
+  const canonical = `KRYPTO_EVIDENCE_V2\n${prefix}\n${sha}\n${ord}\n${chunk}`;
+  const sig = sign(null, Buffer.from(canonical, "utf8"), key).toString("base64");
+  return `KRYPTO_EVIDENCE_V2 ${prefix} ${sha} ${ord} ${sig} ${chunk}`;
+};
+const rows = [];
+if (includeForged === "1") {
+  const forgedB64 = Buffer.from("{\"operation\":\"preflight\",\"passed\":true,\"forged\":true}", "utf8").toString("base64");
+  rows.push(["2026-12-05T00:00:00Z", `KRYPTO_EVIDENCE_V2 ${prefix} ${sha} 1/1 AAAA ${forgedB64}`]);
+}
+rows.push(["2026-12-05T00:00:01Z", mk("1/2", c1)]);
+rows.push(["2026-12-05T00:00:02Z", mk("2/2", c2)]);
+writeFileSync(out, JSON.stringify({
+  tables: [{
+    name: "PrimaryResult",
+    columns: [{ name: "TimeGenerated", type: "datetime" }, { name: "Log_s", type: "string" }],
+    rows,
+  }],
+}));
+' "${out_file}" "${prefix}" "${priv_b64}" "${sha}" "${c1}" "${c2}" "${include_forged}"
+}
 
 mkdir -p "${tmpdir}/bin"
 cat > "${tmpdir}/bin/az" <<'FAKE_AZ'
@@ -105,7 +141,8 @@ export PATH="${tmpdir}/bin:${PATH}"
 export FAKE_REPORT_JSON="${report_json}"
 export FAKE_WORKSPACE_ID="${workspace_id}"
 export DEV_RESOURCE_GROUP_NAME="rg-krypto-dev"
-export DOWNLOAD_EVIDENCE_LOG_TIMEOUT_SECONDS=5
+export EVIDENCE_SIGNING_PUBLIC_KEY="${signing_pub_b64}"
+export DOWNLOAD_EVIDENCE_LOG_TIMEOUT_SECONDS=10
 export DOWNLOAD_EVIDENCE_LOG_POLL_SECONDS=0
 
 # Case 1: Public storage continues to use az storage blob download-batch.
@@ -121,27 +158,14 @@ bash "${download_script}" \
 test "$(cat "${tmpdir}/out1/dev/${release_sha}/preflight/run1-a1-preflight/report.json")" = "${report_json}"
 grep -q "storage blob download-batch" "${FAKE_AZ_LOG}"
 
-# Case 2: Private-only storage retries past SEM0100 and reassembles multi-chunk SHA-256 envelope.
+# Case 2: Private-only storage retries past SEM0100, ignores forged unauthenticated rows, and reassembles Ed25519-signed chunks.
 prefix2="dev/${release_sha}/preflight/run2-a1-preflight"
 export FAKE_AZ_LOG="${tmpdir}/case2.log"
 export FAKE_PNA="Disabled"
 export FAKE_REST_MODE="sem0100-then-ok"
 export FAKE_REST_COUNTER="${tmpdir}/case2.count"
 export FAKE_REST_RESPONSE="${tmpdir}/case2.json"
-node --input-type=module -e '
-import { writeFileSync } from "node:fs";
-const [out, prefix, sha, c1, c2] = process.argv.slice(1);
-writeFileSync(out, JSON.stringify({
-  tables: [{
-    name: "PrimaryResult",
-    columns: [{ name: "TimeGenerated", type: "datetime" }, { name: "Log_s", type: "string" }],
-    rows: [
-      ["2026-12-05T00:00:01Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 1/2 ${c1}`],
-      ["2026-12-05T00:00:02Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 2/2 ${c2}`],
-    ],
-  }],
-}));
-' "${FAKE_REST_RESPONSE}" "${prefix2}" "${report_sha}" "${chunk1}" "${chunk2}"
+write_signed_response "${FAKE_REST_RESPONSE}" "${prefix2}" "${signing_priv_b64}" "${report_sha}" "${chunk1}" "${chunk2}" 1
 bash "${download_script}" \
   --container-url "${container_url}" \
   --environment-name dev \
@@ -156,38 +180,24 @@ if grep -q "storage blob download-batch" "${FAKE_AZ_LOG}"; then
   exit 1
 fi
 
-# Case 3: Tampered SHA-256 fails closed.
+# Case 3: Rows signed with an untrusted/wrong key are rejected and never accepted.
 prefix3="dev/${release_sha}/preflight/run3-a1-preflight"
 export FAKE_AZ_LOG="${tmpdir}/case3.log"
 export FAKE_REST_MODE="ok"
 export FAKE_REST_COUNTER="${tmpdir}/case3.count"
 export FAKE_REST_RESPONSE="${tmpdir}/case3.json"
-bad_sha="ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-node --input-type=module -e '
-import { writeFileSync } from "node:fs";
-const [out, prefix, sha, c1, c2] = process.argv.slice(1);
-writeFileSync(out, JSON.stringify({
-  tables: [{
-    name: "PrimaryResult",
-    columns: [{ name: "TimeGenerated", type: "datetime" }, { name: "Log_s", type: "string" }],
-    rows: [
-      ["2026-12-05T00:00:01Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 1/2 ${c1}`],
-      ["2026-12-05T00:00:02Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 2/2 ${c2}`],
-    ],
-  }],
-}));
-' "${FAKE_REST_RESPONSE}" "${prefix3}" "${bad_sha}" "${chunk1}" "${chunk2}"
-if bash "${download_script}" \
+write_signed_response "${FAKE_REST_RESPONSE}" "${prefix3}" "${wrong_priv_b64}" "${report_sha}" "${chunk1}" "${chunk2}" 0
+if DOWNLOAD_EVIDENCE_LOG_TIMEOUT_SECONDS=1 bash "${download_script}" \
   --container-url "${container_url}" \
   --environment-name dev \
   --release-sha "${release_sha}" \
   --operation preflight \
   --job-execution-id run3-a1-preflight \
   --destination "${tmpdir}/out3" 2>"${tmpdir}/case3.err"; then
-  echo "Expected SHA-256 mismatch to fail closed." >&2
+  echo "Expected rows signed with wrong key to fail closed." >&2
   exit 1
 fi
-grep -q "SHA-256 mismatch" "${tmpdir}/case3.err"
+grep -q "Timed out" "${tmpdir}/case3.err"
 
 # Case 4: Non-ingestion REST auth failure fails immediately without retrying.
 export FAKE_AZ_LOG="${tmpdir}/case4.log"
@@ -248,20 +258,7 @@ export FAKE_REST_COUNTER="${tmpdir}/case7.count"
 export FAKE_REST_RESPONSE="${tmpdir}/case7.json"
 export FAKE_REST_QUERY_CAPTURE="${tmpdir}/case7.query.json"
 export PROD_RESOURCE_GROUP_NAME="rg-krypto-prod"
-node --input-type=module -e '
-import { writeFileSync } from "node:fs";
-const [out, prefix, sha, c1, c2] = process.argv.slice(1);
-writeFileSync(out, JSON.stringify({
-  tables: [{
-    name: "PrimaryResult",
-    columns: [{ name: "TimeGenerated", type: "datetime" }, { name: "Log_s", type: "string" }],
-    rows: [
-      ["2026-12-05T00:00:01Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 1/2 ${c1}`],
-      ["2026-12-05T00:00:02Z", `KRYPTO_EVIDENCE_V1 ${prefix} ${sha} 2/2 ${c2}`],
-    ],
-  }],
-}));
-' "${FAKE_REST_RESPONSE}" "${prefix7}" "${report_sha}" "${chunk1}" "${chunk2}"
+write_signed_response "${FAKE_REST_RESPONSE}" "${prefix7}" "${signing_priv_b64}" "${report_sha}" "${chunk1}" "${chunk2}" 0
 bash "${download_script}" \
   --container-url "https://stkryptoprod02evid.blob.core.windows.net/evidence" \
   --environment-name prod \
@@ -272,4 +269,20 @@ bash "${download_script}" \
 test "$(cat "${tmpdir}/out7/${prefix7}/report.json")" = "${report_json}"
 grep -q 'ContainerName_s == \\"caj-prod-target-smoke\\"' "${FAKE_REST_QUERY_CAPTURE}"
 
-echo "PASS: download-evidence.sh public and private Log Analytics readback self-tests passed."
+# Case 8: Missing EVIDENCE_SIGNING_PUBLIC_KEY in private mode fails closed immediately.
+export FAKE_AZ_LOG="${tmpdir}/case8.log"
+export FAKE_PNA="Disabled"
+if env -u EVIDENCE_SIGNING_PUBLIC_KEY \
+  bash "${download_script}" \
+  --container-url "${container_url}" \
+  --environment-name dev \
+  --release-sha "${release_sha}" \
+  --operation preflight \
+  --job-execution-id run8-a1-preflight \
+  --destination "${tmpdir}/out8" 2>"${tmpdir}/case8.err"; then
+  echo "Expected missing EVIDENCE_SIGNING_PUBLIC_KEY to fail closed." >&2
+  exit 1
+fi
+grep -q "EVIDENCE_SIGNING_PUBLIC_KEY is required" "${tmpdir}/case8.err"
+
+echo "PASS: download-evidence.sh public and Ed25519-authenticated Log Analytics readback self-tests passed."

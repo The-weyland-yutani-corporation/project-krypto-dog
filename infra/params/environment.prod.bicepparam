@@ -50,6 +50,7 @@ param postgresAdministratorLoginPassword = readEnvironmentVariable('POSTGRES_ADM
 param postgresCredentialMode = 'preserve'
 param bootstrapDatabaseAccessMode = 'none'
 param bootstrapDirectUrl = readEnvironmentVariable('DIRECT_URL_PROD')
+param evidenceSigningPrivateKey = readEnvironmentVariable('EVIDENCE_SIGNING_PRIVATE_KEY_PROD')
 // Production sizing should be reviewed and raised from the dev-equivalent
 // Burstable default before go-live; ADR 0008 item 8 accepts single-zone
 // only with 35-day PITR as the interim posture.

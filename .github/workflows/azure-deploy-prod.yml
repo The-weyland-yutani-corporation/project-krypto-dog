@@ -77,6 +77,7 @@ permissions:
 
 env:
   PROD_RESOURCE_GROUP_NAME: ${{ vars.PROD_RESOURCE_GROUP_NAME }}
+  EVIDENCE_SIGNING_PUBLIC_KEY: ${{ vars.EVIDENCE_SIGNING_PUBLIC_KEY_PROD }}
   OPS_JOB_TIMEOUT_SECONDS: "1800"
   # Fixed, deterministic names matching infra/params/release.prod.bicepparam
   # and infra/params/rollout.prod.bicepparam exactly (not re-derived) --
@@ -866,6 +867,7 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD_PROD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           DIRECT_URL_PROD: ${{ secrets.DIRECT_URL }}
+          EVIDENCE_SIGNING_PRIVATE_KEY_PROD: ${{ secrets.EVIDENCE_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           az deployment group what-if \
@@ -943,6 +945,7 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD_PROD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           DIRECT_URL_PROD: ${{ secrets.DIRECT_URL }}
+          EVIDENCE_SIGNING_PRIVATE_KEY_PROD: ${{ secrets.EVIDENCE_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           az deployment group create \
