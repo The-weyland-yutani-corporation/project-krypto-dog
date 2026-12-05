@@ -1336,14 +1336,21 @@ jobs:
                (.properties.template.containers[0].image == $image) and
                (any(.properties.template.containers[0].env[]?; .name == "RELEASE_SHA" and .value == $sha))' >/dev/null
           done
-          for digest_bound_job_name in "${TARGET_SMOKE_JOB_NAME}" "${ACTIVATION_CHECK_JOB_NAME}"; do
+          for digest_bound_spec in \
+            "${TARGET_SMOKE_JOB_NAME}:TARGET_BASE_URL" \
+            "${ACTIVATION_CHECK_JOB_NAME}:TARGET_ORIGIN"; do
+            digest_bound_job_name="${digest_bound_spec%%:*}"
+            origin_env_name="${digest_bound_spec#*:}"
             digest_bound_json="$(az containerapp job show \
               --name "${digest_bound_job_name}" \
               --resource-group "${DEV_RESOURCE_GROUP_NAME}" \
               --output json)"
-            printf '%s' "${digest_bound_json}" | jq -e --arg digest "${web_digest}" --arg origin "${target_origin}" \
+            printf '%s' "${digest_bound_json}" | jq -e \
+              --arg digest "${web_digest}" \
+              --arg origin_env "${origin_env_name}" \
+              --arg origin "${target_origin}" \
               '(any(.properties.template.containers[0].env[]?; .name == "IMAGE_DIGEST" and .value == $digest)) and
-               (any(.properties.template.containers[0].env[]?; .name == "TARGET_BASE_URL" and .value == $origin))' >/dev/null
+               (any(.properties.template.containers[0].env[]?; .name == $origin_env and .value == $origin))' >/dev/null
           done
 
           web_tag_digest="$(az acr repository show \
