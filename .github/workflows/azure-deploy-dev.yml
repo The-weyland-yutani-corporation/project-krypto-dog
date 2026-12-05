@@ -210,10 +210,23 @@ jobs:
       - name: Render environment.dev.bicepparam
         run: |
           set -euo pipefail
+          pg_count="$(az postgres flexible-server list \
+            --resource-group "${DEV_RESOURCE_GROUP_NAME}" \
+            --query "[?name=='psql-krypto-dev02'] | length(@)" \
+            --output tsv)"
+          case "${pg_count}" in
+            0) credential_mode=initialize ;;
+            1) credential_mode=preserve ;;
+            *)
+              echo "Unexpected PostgreSQL server count '${pg_count}' in '${DEV_RESOURCE_GROUP_NAME}'." >&2
+              exit 1
+              ;;
+          esac
           node .github/scripts/azure/render-bicepparam.mjs \
             --template infra/params/environment.dev.bicepparam \
             --out /tmp/environment.dev.resolved.bicepparam \
-            --set REPLACE_WITH_BOOTSTRAP_DEV_IDENTITY_PRINCIPAL_ID="${{ steps.identity.outputs.principal_id }}"
+            --set REPLACE_WITH_BOOTSTRAP_DEV_IDENTITY_PRINCIPAL_ID="${{ steps.identity.outputs.principal_id }}" \
+            --set-string-param postgresCredentialMode="${credential_mode}"
 
       - name: What-if infra/environment.bicep
         env:

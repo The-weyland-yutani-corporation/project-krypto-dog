@@ -42,6 +42,7 @@ param privateEndpointsSubnetPrefix = '10.20.0.64/27'
 
 param postgresAdministratorLogin = 'krypto_owner'
 param postgresAdministratorLoginPassword = readEnvironmentVariable('POSTGRES_ADMIN_PASSWORD_DEV')
+param postgresCredentialMode = 'preserve'
 param evidenceSigningPrivateKey = readEnvironmentVariable('EVIDENCE_SIGNING_PRIVATE_KEY_DEV')
 param postgresSkuName = 'Standard_D2ds_v5'
 param postgresSkuTier = 'GeneralPurpose'
