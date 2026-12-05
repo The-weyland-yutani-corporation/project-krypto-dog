@@ -50,7 +50,9 @@ describe("agentic SDLC workflow contracts", () => {
     const triggers = reconciler.slice(reconciler.indexOf("on:"), reconciler.indexOf("concurrency:"));
     expect(triggers).not.toMatch(/^\s+pull_request_review:/m);
     expect(triggers).not.toMatch(/^\s+pull_request:/m);
-    expect(triggers).toContain("pull_request_target:");
+    expect(triggers).not.toMatch(/^\s+pull_request_target:/m);
+    expect(triggers).toContain("schedule:");
+    expect(triggers).toContain("workflow_run:");
     expect(reconciler).toContain(
       "ref: ${{ github.event.repository.default_branch }}",
     );

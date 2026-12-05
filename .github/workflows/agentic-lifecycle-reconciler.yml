@@ -5,10 +5,11 @@ name: Agentic Lifecycle Reconciler
 # This workflow never executes issue/PR-authored code: it only checks out
 # the trusted reconciler implementation from the exact default branch and
 # reads/writes issue, PR, check, and deployment state through the GitHub
-# API. `pull_request_target` is used deliberately (never `pull_request`) so
-# that untrusted PR heads are never checked out or built, and the checkout
-# step below is pinned to the default branch with a sparse `.github/scripts`
-# checkout and no persisted credentials.
+# API. Deliberately no `pull_request` or `pull_request_target` trigger: untrusted
+# PR heads are never checked out or executed, and GitHub blocks `pull_request_target`
+# by default on public repositories (Dec 2, 2026 policy). The checkout step below
+# is pinned to the default branch with a sparse `.github/scripts` checkout and no
+# persisted credentials.
 #
 # Deliberately no `status` trigger: `azure-deploy-dev.yml` publishes the
 # `Dev deployment evidence` commit status (and the `development` GitHub
@@ -25,8 +26,6 @@ on:
     - cron: "*/15 * * * *"
   issues:
     types: [assigned, unassigned, labeled, unlabeled, closed, reopened]
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, closed, labeled, unlabeled]
   workflow_run:
     workflows: ["Azure deploy dev", "Azure deploy prod"]
     types: [completed]
