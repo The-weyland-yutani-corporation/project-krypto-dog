@@ -130,7 +130,13 @@ else if (matches("role assignment list")) output(state.scenario === "missing-acc
 }]);
 else if (matches("postgres flexible-server show")) output(config.databaseHost);
 else if (matches("acr show")) output(config.registryLoginServer);
-else if (matches("storage account show")) output(config.evidenceContainerUrl.replace(/evidence$/, ""));
+else if (matches("storage account show")) {
+  output(
+    argument("--query") === "publicNetworkAccess"
+      ? "Enabled"
+      : config.evidenceContainerUrl.replace(/evidence$/, ""),
+  );
+}
 else if (matches("containerapp env show")) output({
   id: config.containerAppsEnvironmentId, location: "westus3",
 });
