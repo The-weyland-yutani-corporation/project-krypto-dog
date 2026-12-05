@@ -993,7 +993,7 @@ function ghDownloadRuns(runner, options) {
     opts.window.end.slice(0, 10),
     "--artifacts",
     "all",
-    "--no-staged",
+    "--exclude-staged",
     "--output",
     outputDir,
   ];

@@ -1278,7 +1278,7 @@ function ghUsage(runner, inventory, window, outputDir) {
       endFlag,
       "--count",
       "200",
-      "--no-staged",
+      "--exclude-staged",
       "--output",
       outputDir,
     ],
