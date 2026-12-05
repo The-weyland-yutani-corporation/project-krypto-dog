@@ -227,23 +227,23 @@ export async function inspectEmptyDatabase(
           UNION ALL SELECT 'pg_database'::regclass, (SELECT oid FROM inspected_database)
             FROM pg_prepared_xacts WHERE database = current_database()
         ), privileges AS (
-          SELECT coalesce(datacl, acldefault('d', datdba)) AS actual,
-                 acldefault('d', datdba) AS expected
+          SELECT coalesce(datacl, acldefault('d', datdba))::text[] AS actual,
+                 acldefault('d', datdba)::text[] AS expected
           FROM inspected_database
           UNION ALL
-          SELECT coalesce(n.nspacl, acldefault('n', n.nspowner)),
+          SELECT coalesce(n.nspacl, acldefault('n', n.nspowner))::text[],
                  CASE WHEN ${azureFlag} AND r.rolname = 'azure_pg_admin'
                    THEN ARRAY['azure_pg_admin=UC/azure_pg_admin',
-                              '=U/azure_pg_admin']::aclitem[]
+                              '=U/azure_pg_admin']::text[]
                    ELSE ARRAY['pg_database_owner=UC/pg_database_owner',
-                              '=U/pg_database_owner']::aclitem[]
+                              '=U/pg_database_owner']::text[]
                  END
           FROM pg_namespace n
           JOIN pg_roles r ON r.oid = n.nspowner
           WHERE n.oid = 2200 AND n.nspname = 'public'
           UNION ALL
-          SELECT coalesce(p.proacl, acldefault('f', p.proowner)),
-                 coalesce(i.initprivs, acldefault('f', p.proowner))
+          SELECT coalesce(p.proacl, acldefault('f', p.proowner))::text[],
+                 coalesce(i.initprivs, acldefault('f', p.proowner))::text[]
           FROM pg_proc p
           JOIN allowed_extension_objects a
             ON a.classid = 'pg_proc'::regclass AND a.objid = p.oid AND NOT a.is_azure_managed
