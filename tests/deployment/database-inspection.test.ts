@@ -207,4 +207,35 @@ describe("read-only database bootstrap inspection", () => {
     expect(mockQuery).not.toHaveBeenCalled();
     expect(mockEnd).toHaveBeenCalledTimes(1);
   });
+
+  it("enables Azure Flexible Server built-in platform defaults only for *.postgres.database.azure.com", async () => {
+    await inspectEmptyDatabase(options);
+    const localQuery = mockQuery.mock.calls[2][0];
+    expect(localQuery).toContain("FALSE AND r.rolname = 'azuresu'");
+    expect(localQuery).not.toContain("TRUE AND r.rolname = 'azuresu'");
+
+    mockQuery.mockClear();
+    const azureOptions = {
+      directUrl: "postgresql://krypto_owner:fixture-password@psql-krypto-prod02.postgres.database.azure.com/postgres?sslmode=require",
+      expectedHost: "psql-krypto-prod02.postgres.database.azure.com",
+      expectedDatabase: "postgres",
+      runtimeLoginRole: "krypto_app",
+    };
+    mockQuery.mockImplementation(async (query) => {
+      if (query.startsWith("SELECT current_database()")) {
+        return [{ database: "postgres", username: "krypto_owner", readOnly: "on", serverVersionNum: 170011 }];
+      }
+      if (query.includes("WITH inspected_database")) return [emptyCatalog];
+      return [];
+    });
+    const azureResult = await inspectEmptyDatabase(azureOptions);
+    expect(azureResult.empty).toBe(true);
+    const azureQuery = mockQuery.mock.calls[2][0];
+    expect(azureQuery).toContain("TRUE AND r.rolname = 'azuresu'");
+    expect(azureQuery).toContain("e.extname IN ('azure', 'pgaadauth')");
+    expect(azureQuery).toContain("rolname = 'replication' AND rolreplication AND NOT rolsuper");
+    expect(azureQuery).toContain("s.setconfig = ARRAY['search_path=pg_catalog']");
+    expect(azureQuery).toContain("d.description = 'default administrative connection database'");
+    expect(mockQuery.mock.calls[2][1]).toEqual(["krypto_runtime", "krypto_app"]);
+  });
 });
