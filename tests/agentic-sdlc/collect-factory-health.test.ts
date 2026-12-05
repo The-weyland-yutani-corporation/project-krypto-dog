@@ -156,7 +156,11 @@ function fakeRunner(overrides: {
       return overrides.version ?? { status: 0, stdout: `${pinnedVersionBanner}\n`, stderr: "" };
     }
     if (joined.includes("aw status")) return json(overrides.status ?? fixtures.status);
-    if (joined.includes("aw logs")) return json(overrides.logs ?? fixtures.logsGovernance);
+    if (joined.includes("aw logs")) {
+      expect(args).toContain("--exclude-staged");
+      expect(args).not.toContain("--no-staged");
+      return json(overrides.logs ?? fixtures.logsGovernance);
+    }
     if (joined.includes("run list")) {
       const wfIndex = args.indexOf("--workflow");
       const file = wfIndex >= 0 ? args[wfIndex + 1] : "";
