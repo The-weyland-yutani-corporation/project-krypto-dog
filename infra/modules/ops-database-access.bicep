@@ -39,3 +39,5 @@ resource opsDirectUrlAccess 'Microsoft.Authorization/roleAssignments@2022-04-01'
     directUrlSecret
   ]
 }
+
+output directUrlSecretUri string = '${keyVault.properties.vaultUri}secrets/direct-url'
