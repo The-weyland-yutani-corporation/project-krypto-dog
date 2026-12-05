@@ -53,6 +53,9 @@ param containerAppsSubnetPrefix string = '10.20.0.0/27'
 @description('PostgreSQL delegated subnet address prefix (/27).')
 param postgresSubnetPrefix string = '10.20.0.32/27'
 
+@description('Private endpoints subnet address prefix (/27) for Key Vault and evidence Blob Storage.')
+param privateEndpointsSubnetPrefix string = '10.20.0.64/27'
+
 @description('PostgreSQL administrator login name.')
 param postgresAdministratorLogin string = 'krypto_owner'
 
@@ -122,6 +125,7 @@ module network 'modules/network.bicep' = {
     vnetAddressPrefix: vnetAddressPrefix
     containerAppsSubnetPrefix: containerAppsSubnetPrefix
     postgresSubnetPrefix: postgresSubnetPrefix
+    privateEndpointsSubnetPrefix: privateEndpointsSubnetPrefix
     tags: envTags
   }
 }
@@ -204,6 +208,8 @@ module keyVault 'modules/key-vault.bicep' = {
     enablePurgeProtection: isProd
     softDeleteRetentionInDays: 90
     enableDeleteLock: isProd
+    privateEndpointsSubnetId: network.outputs.privateEndpointsSubnetId
+    privateDnsZoneId: network.outputs.keyVaultPrivateDnsZoneId
     tags: envTags
   }
 }
@@ -242,6 +248,8 @@ module evidenceStorage 'modules/storage.bicep' = {
     evidenceReaderPrincipalIds: evidenceReaderPrincipalIds
     opsIdentityPrincipalId: identities.outputs.opsIdentityPrincipalId
     immutabilityRetentionDays: evidenceImmutabilityRetentionDays
+    privateEndpointsSubnetId: network.outputs.privateEndpointsSubnetId
+    blobPrivateDnsZoneId: network.outputs.blobPrivateDnsZoneId
     tags: envTags
   }
 }

@@ -35,6 +35,7 @@ release_sha=""
 operation=""
 job_execution_id=""
 destination=""
+resource_group="${AZURE_RESOURCE_GROUP:-${RESOURCE_GROUP:-}}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -62,6 +63,10 @@ while [ $# -gt 0 ]; do
       destination="${2:?--destination requires a value}"
       shift 2
       ;;
+    --resource-group)
+      resource_group="${2:?--resource-group requires a value}"
+      shift 2
+      ;;
     *)
       echo "Unknown argument: $1" >&2
       exit 1
@@ -73,6 +78,9 @@ environment_name="$(azure_validate_environment_name "${environment_name}")"
 release_sha="$(azure_validate_release_sha "${release_sha}")"
 operation="$(azure_validate_operation "${operation}")"
 job_execution_id="$(azure_validate_job_execution_id "${job_execution_id}")"
+if [ -n "${resource_group}" ]; then
+  resource_group="$(azure_validate_resource_group "${resource_group}")"
+fi
 
 if [ -z "${container_url}" ]; then
   echo "--container-url is required." >&2
@@ -129,16 +137,240 @@ esac
 
 mkdir -p "${destination}"
 
-echo "Downloading evidence prefix '${prefix}' from container '${container_name}' (account '${account_name}') to '${destination}'."
+expected_ops_container_name() {
+  case "$1" in
+    migrate-init|database-inspection)
+      printf 'caj-%s-migrate-init' "${environment_name}"
+      ;;
+    preflight)
+      printf 'caj-%s-preflight' "${environment_name}"
+      ;;
+    verified-backup)
+      printf 'caj-%s-verified-backup' "${environment_name}"
+      ;;
+    target-smoke)
+      printf 'caj-%s-target-smoke' "${environment_name}"
+      ;;
+    activation-check|deployment-admission|production-verification)
+      printf 'caj-%s-activation-check' "${environment_name}"
+      ;;
+    *)
+      echo "Unsupported operation for ops container lookup: $1" >&2
+      return 1
+      ;;
+  esac
+}
 
-az storage blob download-batch \
-  --account-name "${account_name}" \
-  --auth-mode login \
-  --source "${container_name}" \
-  --destination "${destination}" \
-  --pattern "${prefix}/*" \
-  --no-progress \
-  --overwrite false
+# Detect whether the evidence storage account enforces private-only networking
+# (publicNetworkAccess == Disabled). Lookup stays resource-group-scoped so
+# RG-scoped OIDC deployment identities never require subscription-wide reads.
+storage_rg=""
+storage_pna=""
+candidate_rgs=()
+if [ -n "${resource_group}" ]; then
+  candidate_rgs=("${resource_group}")
+else
+  while IFS= read -r rg_line; do
+    rg_line="${rg_line%$'\r'}"
+    if [ -n "${rg_line}" ]; then
+      candidate_rgs+=("${rg_line}")
+    fi
+  done < <(az group list --query '[].name' --output tsv 2>/dev/null || true)
+fi
+
+for rg_candidate in "${candidate_rgs[@]}"; do
+  if ! azure_validate_resource_group "${rg_candidate}" >/dev/null 2>&1; then
+    continue
+  fi
+  pna_value="$(az storage account show \
+    --name "${account_name}" \
+    --resource-group "${rg_candidate}" \
+    --query 'publicNetworkAccess' \
+    --output tsv 2>/dev/null || true)"
+  pna_value="${pna_value%$'\r'}"
+  if [ -n "${pna_value}" ]; then
+    storage_rg="${rg_candidate}"
+    storage_pna="${pna_value}"
+    break
+  fi
+done
+
+if [ "${storage_pna}" = "Disabled" ]; then
+  echo "Evidence storage '${account_name}' enforces publicNetworkAccess=Disabled; retrieving SHA-256-verified post-upload evidence for '${prefix}' from Log Analytics in '${storage_rg}'."
+  workspaces_json="$(az monitor log-analytics workspace list \
+    --resource-group "${storage_rg}" \
+    --query '[].customerId' \
+    --output json)"
+  workspace_id="$(node --input-type=module -e '
+const list = JSON.parse(process.argv[1]);
+if (!Array.isArray(list) || list.length !== 1 || typeof list[0] !== "string") {
+  console.error(`Expected exactly one Log Analytics workspace in resource group; found ${Array.isArray(list) ? list.length : "invalid"}.`);
+  process.exit(1);
+}
+const id = list[0].trim();
+if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(id)) {
+  console.error(`Invalid Log Analytics workspace customerId: ${id}`);
+  process.exit(1);
+}
+process.stdout.write(id);
+' "${workspaces_json}")"
+
+  expected_container="$(expected_ops_container_name "${operation}")"
+  timeout_seconds="${DOWNLOAD_EVIDENCE_LOG_TIMEOUT_SECONDS:-360}"
+  poll_seconds="${DOWNLOAD_EVIDENCE_LOG_POLL_SECONDS:-15}"
+  if ! [[ "${timeout_seconds}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${poll_seconds}" =~ ^[0-9]+$ ]]; then
+    echo "Invalid Log Analytics poll timing configuration." >&2
+    exit 1
+  fi
+
+  query_body_file="$(mktemp)"
+  query_response_file="$(mktemp)"
+  query_stderr_file="$(mktemp)"
+  trap 'rm -f "${query_body_file}" "${query_response_file}" "${query_stderr_file}"' EXIT
+
+  node --input-type=module -e '
+import { writeFileSync } from "node:fs";
+const [outPath, containerName, prefix] = process.argv.slice(1);
+const query = [
+  "ContainerAppConsoleLogs_CL",
+  `| where ContainerName_s == "${containerName}"`,
+  `| where Stream_s == "stdout"`,
+  `| where Log_s startswith "KRYPTO_EVIDENCE_V1 ${prefix} "`,
+  "| project TimeGenerated, Log_s",
+  "| order by TimeGenerated asc",
+].join("\n");
+writeFileSync(outPath, JSON.stringify({ query, timespan: "PT2H" }), "utf8");
+' "${query_body_file}" "${expected_container}" "${prefix}"
+
+  deadline="$(( $(date +%s) + timeout_seconds ))"
+  report_output_path="${destination}/${prefix}/report.json"
+  mkdir -p "${destination}/${prefix}"
+  retrieved=0
+
+  while true; do
+    if az rest \
+      --method POST \
+      --uri "https://api.loganalytics.io/v1/workspaces/${workspace_id}/query" \
+      --resource "https://api.loganalytics.io" \
+      --body "@${query_body_file}" \
+      --output json > "${query_response_file}" 2> "${query_stderr_file}"; then
+      parse_status="$(node --input-type=module -e '
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+
+const [responsePath, expectedPrefix, outputPath] = process.argv.slice(1);
+const payload = JSON.parse(readFileSync(responsePath, "utf8"));
+const table = Array.isArray(payload?.tables) ? payload.tables[0] : null;
+if (!table || !Array.isArray(table.columns) || !Array.isArray(table.rows)) {
+  console.error("Log Analytics query returned an unexpected payload shape.");
+  process.exit(2);
+}
+const logCol = table.columns.findIndex((c) => c && c.name === "Log_s");
+if (logCol < 0) {
+  console.error("Log Analytics query result is missing the Log_s column.");
+  process.exit(2);
+}
+const markerPrefix = `KRYPTO_EVIDENCE_V1 ${expectedPrefix} `;
+const lineRe = /^KRYPTO_EVIDENCE_V1 (\S+) ([0-9a-f]{64}) ([1-9][0-9]*)\/([1-9][0-9]*) ([A-Za-z0-9+/=]+)$/;
+let expectedSha = null;
+let expectedTotal = null;
+const chunks = new Map();
+
+for (const row of table.rows) {
+  if (!Array.isArray(row) || typeof row[logCol] !== "string") continue;
+  const line = row[logCol].trim();
+  if (!line.startsWith(markerPrefix)) continue;
+  const match = lineRe.exec(line);
+  if (!match || match[1] !== expectedPrefix) {
+    console.error("Malformed KRYPTO_EVIDENCE_V1 log record.");
+    process.exit(2);
+  }
+  const sha = match[2];
+  const idx = Number(match[3]);
+  const total = Number(match[4]);
+  const data = match[5];
+  if (total > 64 || idx < 1 || idx > total) {
+    console.error(`Invalid KRYPTO_EVIDENCE_V1 chunk bounds: ${idx}/${total}.`);
+    process.exit(2);
+  }
+  if (expectedSha === null) {
+    expectedSha = sha;
+    expectedTotal = total;
+  } else if (expectedSha !== sha || expectedTotal !== total) {
+    console.error("Conflicting KRYPTO_EVIDENCE_V1 sha256 or chunk count for prefix.");
+    process.exit(2);
+  }
+  const existing = chunks.get(idx);
+  if (existing !== undefined && existing !== data) {
+    console.error(`Conflicting duplicate KRYPTO_EVIDENCE_V1 chunk ${idx}/${total}.`);
+    process.exit(2);
+  }
+  chunks.set(idx, data);
+}
+
+if (expectedSha === null || expectedTotal === null || chunks.size < expectedTotal) {
+  process.stdout.write("WAIT");
+  process.exit(0);
+}
+
+const b64 = Array.from({ length: expectedTotal }, (_, i) => chunks.get(i + 1)).join("");
+const decoded = Buffer.from(b64, "base64");
+if (decoded.length === 0 || decoded.length > 262144) {
+  console.error(`Decoded evidence report size out of bounds: ${decoded.length} bytes.`);
+  process.exit(2);
+}
+const actualSha = createHash("sha256").update(decoded).digest("hex");
+if (actualSha !== expectedSha) {
+  console.error(`Evidence SHA-256 mismatch: expected ${expectedSha}, got ${actualSha}.`);
+  process.exit(2);
+}
+const parsed = JSON.parse(decoded.toString("utf8"));
+if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  console.error("Decoded evidence report must be a JSON object.");
+  process.exit(2);
+}
+writeFileSync(outputPath, decoded, { flag: "wx" });
+process.stdout.write("OK");
+' "${query_response_file}" "${prefix}" "${report_output_path}")"
+      if [ "${parse_status}" = "OK" ]; then
+        retrieved=1
+        break
+      fi
+    else
+      if ! grep -Eiq 'SEM0100|SemanticError|ContainerAppConsoleLogs_CL' "${query_stderr_file}"; then
+        cat "${query_stderr_file}" >&2
+        exit 1
+      fi
+    fi
+
+    if [ "$(date +%s)" -ge "${deadline}" ]; then
+      echo "Timed out after ${timeout_seconds}s waiting for verified KRYPTO_EVIDENCE_V1 log record for '${prefix}'." >&2
+      if [ -s "${query_stderr_file}" ]; then
+        cat "${query_stderr_file}" >&2
+      fi
+      exit 1
+    fi
+    if [ "${poll_seconds}" -gt 0 ]; then
+      sleep "${poll_seconds}"
+    fi
+  done
+
+  if [ "${retrieved}" != "1" ]; then
+    echo "Failed to retrieve verified evidence report for '${prefix}'." >&2
+    exit 1
+  fi
+else
+  echo "Downloading evidence prefix '${prefix}' from container '${container_name}' (account '${account_name}') to '${destination}'."
+
+  az storage blob download-batch \
+    --account-name "${account_name}" \
+    --auth-mode login \
+    --source "${container_name}" \
+    --destination "${destination}" \
+    --pattern "${prefix}/*" \
+    --no-progress \
+    --overwrite false
+fi
 
 report_count="$(find "${destination}/${prefix}" -type f -name 'report.json' 2>/dev/null | wc -l | tr -d ' ')"
 if [ "${report_count}" = "0" ]; then

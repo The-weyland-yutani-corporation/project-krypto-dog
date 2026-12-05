@@ -26,6 +26,12 @@ param softDeleteRetentionInDays int = 90
 @description('Apply a CanNotDelete resource lock (production only).')
 param enableDeleteLock bool = false
 
+@description('Subnet resource ID for the Key Vault Private Endpoint.')
+param privateEndpointsSubnetId string
+
+@description('Private DNS Zone resource ID for privatelink.vaultcore.azure.net.')
+param privateDnsZoneId string
+
 @description('Tags applied to the vault.')
 param tags object = {}
 
@@ -43,11 +49,48 @@ resource vault 'Microsoft.KeyVault/vaults@2024-11-01' = {
     enableSoftDelete: true
     softDeleteRetentionInDays: softDeleteRetentionInDays
     enablePurgeProtection: enablePurgeProtection ? true : null
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: 'Disabled'
     networkAcls: {
       defaultAction: 'Allow'
       bypass: 'AzureServices'
     }
+  }
+}
+
+resource privateEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
+  name: 'pe-${vaultName}'
+  location: location
+  tags: tags
+  properties: {
+    subnet: {
+      id: privateEndpointsSubnetId
+    }
+    privateLinkServiceConnections: [
+      {
+        name: 'plsc-${vaultName}'
+        properties: {
+          privateLinkServiceId: vault.id
+          groupIds: [
+            'vault'
+          ]
+        }
+      }
+    ]
+  }
+}
+
+resource privateDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
+  parent: privateEndpoint
+  name: 'default'
+  properties: {
+    privateDnsZoneConfigs: [
+      {
+        name: 'privatelink-vaultcore-azure-net'
+        properties: {
+          privateDnsZoneId: privateDnsZoneId
+        }
+      }
+    ]
   }
 }
 
@@ -63,3 +106,4 @@ resource deleteLock 'Microsoft.Authorization/locks@2020-05-01' = if (enableDelet
 output vaultId string = vault.id
 output vaultName string = vault.name
 output vaultUri string = vault.properties.vaultUri
+output privateEndpointId string = privateEndpoint.id

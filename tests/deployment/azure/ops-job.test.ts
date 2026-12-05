@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -279,6 +280,32 @@ describe("scripts/azure/ops-job.ts (strict entrypoint dispatch)", () => {
       // system-assigned/default lookup.
       expect(autoLoginType).toBe("MSI");
       expect(msiClientId).toBe(BASE_ENV.AZCOPY_MSI_CLIENT_ID);
+
+      // Post-upload SHA-256 envelope is emitted to stdout strictly after
+      // uploadEvidence succeeds and decodes back to the exact report bytes.
+      const expectedPrefix = `test-env/${VALID_RELEASE_SHA}/preflight/job-1`;
+      const rawReport = readFileSync(reportPath, "utf8");
+      const expectedSha256 = createHash("sha256").update(rawReport, "utf8").digest("hex");
+      const envelopeLines = result.stdout
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith(`KRYPTO_EVIDENCE_V1 ${expectedPrefix} `));
+      expect(envelopeLines.length).toBeGreaterThanOrEqual(1);
+      const chunks = new Map<number, string>();
+      let total = 0;
+      for (const line of envelopeLines) {
+        const parts = line.split(" ");
+        expect(parts).toHaveLength(5);
+        expect(parts[2]).toBe(expectedSha256);
+        const [idxStr, totalStr] = parts[3].split("/");
+        total = Number(totalStr);
+        chunks.set(Number(idxStr), parts[4]);
+      }
+      expect(chunks.size).toBe(total);
+      const decoded = Buffer.from(
+        Array.from({ length: total }, (_, idx) => chunks.get(idx + 1) ?? "").join(""),
+        "base64",
+      ).toString("utf8");
+      expect(decoded).toBe(rawReport);
     });
 
     it("never attempts an upload when the operation throws before producing any result", () => {
@@ -358,6 +385,8 @@ describe("scripts/azure/ops-job.ts (strict entrypoint dispatch)", () => {
       );
       const report = JSON.parse(readFileSync(reportPath, "utf8"));
       expect(report.preflight.databasePreflightPassed).toBe(false);
+      // A failed WORM upload must never emit the post-upload envelope.
+      expect(result.stdout).not.toContain("KRYPTO_EVIDENCE_V1 ");
     });
 
     it("never leaks a credentialed evidence container URL to stdout/stderr when a failed report reaches the upload step", () => {

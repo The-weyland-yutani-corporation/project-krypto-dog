@@ -147,3 +147,6 @@ jobs:
 
       - name: Self-test read-only bootstrap boundaries and owned cleanup
         run: bash .github/scripts/azure/tests/test-database-bootstrap.sh
+
+      - name: Self-test evidence download (public blob and private Log Analytics readback)
+        run: bash .github/scripts/azure/tests/test-download-evidence.sh

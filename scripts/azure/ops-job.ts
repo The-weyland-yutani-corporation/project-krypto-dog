@@ -1,5 +1,6 @@
 import "dotenv/config";
 
+import { createHash } from "node:crypto";
 import { mkdir, open, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -70,6 +71,36 @@ function requireEnv(name: string): string {
   return value;
 }
 
+const EVIDENCE_ENVELOPE_PREFIX = "KRYPTO_EVIDENCE_V1";
+const EVIDENCE_ENVELOPE_CHUNK_SIZE = 4096;
+
+/**
+ * Emits a bounded, SHA-256-verified chunked record of the uploaded report.json
+ * to stdout strictly AFTER immutable WORM upload succeeds. Used by CI/CD
+ * evidence verification via Log Analytics when the evidence Storage Account
+ * enforces private-only networking (publicNetworkAccess: Disabled).
+ */
+function emitUploadedEvidenceEnvelope(
+  destinationPrefix: string,
+  json: string,
+): void {
+  const sha256 = createHash("sha256").update(json, "utf8").digest("hex");
+  const encoded = Buffer.from(json, "utf8").toString("base64");
+  const totalChunks = Math.max(
+    1,
+    Math.ceil(encoded.length / EVIDENCE_ENVELOPE_CHUNK_SIZE),
+  );
+  for (let index = 0; index < totalChunks; index += 1) {
+    const chunk = encoded.slice(
+      index * EVIDENCE_ENVELOPE_CHUNK_SIZE,
+      (index + 1) * EVIDENCE_ENVELOPE_CHUNK_SIZE,
+    );
+    process.stdout.write(
+      `${EVIDENCE_ENVELOPE_PREFIX} ${destinationPrefix} ${sha256} ${index + 1}/${totalChunks} ${chunk}\n`,
+    );
+  }
+}
+
 async function main(): Promise<void> {
   const environmentName = validateEnvironmentName(
     requireEnv("ENVIRONMENT_NAME"),
@@ -137,6 +168,8 @@ async function main(): Promise<void> {
     destinationPrefix,
     msiClientId,
   });
+
+  emitUploadedEvidenceEnvelope(destinationPrefix, json);
 
   // A failed operation is never reported as success-shaped: exitCode is
   // set to a nonzero, distinct value (2) only *after* its failure

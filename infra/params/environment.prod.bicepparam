@@ -41,6 +41,7 @@ param evidenceReaderPrincipalIds = [
 param vnetAddressPrefix = '10.20.1.0/24'
 param containerAppsSubnetPrefix = '10.20.1.0/27'
 param postgresSubnetPrefix = '10.20.1.32/27'
+param privateEndpointsSubnetPrefix = '10.20.1.64/27'
 
 param postgresAdministratorLogin = 'krypto_owner'
 param postgresAdministratorLoginPassword = readEnvironmentVariable('POSTGRES_ADMIN_PASSWORD_PROD')

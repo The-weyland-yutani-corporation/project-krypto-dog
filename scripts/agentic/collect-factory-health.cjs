@@ -1266,7 +1266,8 @@ const MAX_USAGE_CONTINUATION_PAGES = 10;
 function ghUsage(runner, inventory, window, outputDir) {
   const knownIds = inventory.map((w) => w.id);
   const startFlag = window.start.slice(0, 10);
-  const endFlag = window.end.slice(0, 10);
+  let endFlag = window.end.slice(0, 10);
+  const windowEndMs = Date.parse(window.end);
   fs.mkdirSync(outputDir, { recursive: true });
   const allRuns = [];
   const seenRunIds = new Set();
@@ -1342,6 +1343,16 @@ function ghUsage(runner, inventory, window, outputDir) {
       page === MAX_USAGE_CONTINUATION_PAGES
     ) {
       throw new Error("gh aw logs returned incomplete collection with a continuation");
+    }
+    if (parsed.continuation.end_date != null) {
+      const nextEnd = typeof parsed.continuation.end_date === "string"
+        ? parsed.continuation.end_date.trim()
+        : "";
+      const nextEndMs = Date.parse(nextEnd);
+      if (!nextEnd || !Number.isFinite(nextEndMs) || nextEndMs > windowEndMs) {
+        throw new Error("gh aw logs returned incomplete collection with a continuation");
+      }
+      endFlag = nextEnd;
     }
     beforeRunId = nextBefore;
   }
