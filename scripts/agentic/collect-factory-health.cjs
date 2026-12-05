@@ -1261,14 +1261,20 @@ function ghStatus(runner) {
   ));
 }
 
+const MAX_USAGE_CONTINUATION_PAGES = 10;
+
 function ghUsage(runner, inventory, window, outputDir) {
   const knownIds = inventory.map((w) => w.id);
   const startFlag = window.start.slice(0, 10);
   const endFlag = window.end.slice(0, 10);
   fs.mkdirSync(outputDir, { recursive: true });
-  const parsed = runJson(
-    runner,
-    [
+  const allRuns = [];
+  const seenRunIds = new Set();
+  let beforeRunId = null;
+  let lastParsed = null;
+
+  for (let page = 1; page <= MAX_USAGE_CONTINUATION_PAGES; page += 1) {
+    const args = [
       "aw",
       "logs",
       "--json",
@@ -1283,36 +1289,64 @@ function ghUsage(runner, inventory, window, outputDir) {
       "--exclude-staged",
       "--output",
       outputDir,
-    ],
-    "gh aw logs",
-  );
-  if (parsed && parsed.continuation != null) {
-    throw new Error("gh aw logs returned incomplete collection with a continuation");
-  }
-  const rows = Array.isArray(parsed)
-    ? parsed
-    : parsed && (parsed.runs || parsed.workflows ||
-      (parsed.runs === null && parsed.summary?.total_runs === 0 ? [] : null));
-  requireRows(rows, "gh aw logs");
-  const runs = requireRows(extractRunRows(parsed), "gh aw logs");
-  for (const run of runs) {
-    const createdAt = run.createdAt || run.created_at || run.startedAt || run.timestamp;
-    if (
-      !deriveWorkflowId(run) ||
-      typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt)) ||
-      !normalizeConclusion(run)
-    ) {
-      throw new Error("gh aw logs returned a run without valid workflow, timestamp, or outcome metadata");
+    ];
+    if (beforeRunId !== null) {
+      args.push("--before-run-id", String(beforeRunId));
     }
+    const parsed = runJson(runner, args, "gh aw logs");
+    lastParsed = parsed;
+    const rows = Array.isArray(parsed)
+      ? parsed
+      : parsed && (parsed.runs || parsed.workflows ||
+        (parsed.runs === null && parsed.summary?.total_runs === 0 ? [] : null));
+    requireRows(rows, "gh aw logs");
+    const runs = requireRows(extractRunRows(parsed), "gh aw logs");
+    for (const run of runs) {
+      const createdAt = run.createdAt || run.created_at || run.startedAt || run.timestamp;
+      if (
+        !deriveWorkflowId(run) ||
+        typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt)) ||
+        !normalizeConclusion(run)
+      ) {
+        throw new Error("gh aw logs returned a run without valid workflow, timestamp, or outcome metadata");
+      }
+    }
+    if (
+      parsed.summary?.total_runs != null &&
+      (!Number.isSafeInteger(parsed.summary.total_runs) ||
+        parsed.summary.total_runs !== runs.length)
+    ) {
+      throw new Error("gh aw logs run count does not match its summary");
+    }
+    for (const run of runs) {
+      const runId = run.database_id ?? run.databaseId ?? run.id ?? run.run_id;
+      if (runId != null) {
+        const key = String(runId);
+        if (seenRunIds.has(key)) continue;
+        seenRunIds.add(key);
+      }
+      allRuns.push(run);
+    }
+    if (!parsed || parsed.continuation == null) {
+      return normalizeUsage(
+        page === 1 ? lastParsed : { runs: allRuns },
+        knownIds,
+        window,
+      );
+    }
+    const nextBefore = parsed.continuation.before_run_id;
+    if (
+      !Number.isSafeInteger(nextBefore) ||
+      nextBefore <= 0 ||
+      (beforeRunId !== null && nextBefore >= beforeRunId) ||
+      page === MAX_USAGE_CONTINUATION_PAGES
+    ) {
+      throw new Error("gh aw logs returned incomplete collection with a continuation");
+    }
+    beforeRunId = nextBefore;
   }
-  if (
-    parsed.summary?.total_runs != null &&
-    (!Number.isSafeInteger(parsed.summary.total_runs) ||
-      parsed.summary.total_runs !== runs.length)
-  ) {
-    throw new Error("gh aw logs run count does not match its summary");
-  }
-  return normalizeUsage(parsed, knownIds, window);
+
+  throw new Error("gh aw logs returned incomplete collection with a continuation");
 }
 
 function ghIssues(runner, window, policy, now) {
