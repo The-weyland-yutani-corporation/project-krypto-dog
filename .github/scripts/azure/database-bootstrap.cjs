@@ -146,6 +146,7 @@ function validateInspectionJob(definition, input, mode = "inspect", owner) {
       !Array.isArray(container.env)) {
     throw new Error("Database inspection requires the exact single, no-retry manual operations image.");
   }
+  const absentOrEmpty = (value) => value == null || value === "";
   if (Object.keys(template).some((key) => !["containers", "initContainers", "volumes"].includes(key)) ||
       Object.keys(container).some((key) => ![
         "name", "image", "imageType", "command", "args", "env", "resources", "volumeMounts",
@@ -153,7 +154,8 @@ function validateInspectionJob(definition, input, mode = "inspect", owner) {
       !Array.isArray(settings.registries) || settings.registries.length !== 1 ||
       settings.registries[0]?.server !== config.registryLoginServer ||
       settings.registries[0]?.identity?.toLowerCase() !== config.opsIdentityId.toLowerCase() ||
-      settings.registries[0]?.username != null || settings.registries[0]?.passwordSecretRef != null) {
+      !absentOrEmpty(settings.registries[0]?.username) ||
+      !absentOrEmpty(settings.registries[0]?.passwordSecretRef)) {
     throw new Error("Inspection cannot inherit additional container or registry capabilities.");
   }
   const env = new Map();

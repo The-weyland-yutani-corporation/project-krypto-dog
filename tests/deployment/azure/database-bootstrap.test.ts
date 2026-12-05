@@ -185,7 +185,12 @@ describe("closed native database operation", () => {
   });
 
   it("returns only fixed read-only inspection overrides", () => {
-    expect(bootstrap.validateInspectionJob(job(), config)).toEqual([
+    const liveShape = job();
+    Object.assign(liveShape.properties.configuration.registries[0], {
+      username: "",
+      passwordSecretRef: "",
+    });
+    expect(bootstrap.validateInspectionJob(liveShape, config)).toEqual([
       { name: "OPERATION", value: "database-inspection" },
       { name: "DATABASE_INSPECTION_HOST", value: config.databaseHost },
       { name: "DATABASE_INSPECTION_NAME", value: config.databaseName },
