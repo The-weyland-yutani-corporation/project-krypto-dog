@@ -101,8 +101,19 @@ export async function inspectEmptyDatabase(
         throw new Error("Database inspection requires the validated PostgreSQL 17 catalog profile.");
       }
 
+      const isAzureFlexibleServer = options.expectedHost.endsWith(
+        ".postgres.database.azure.com",
+      );
+      const azureFlag = isAzureFlexibleServer ? "TRUE" : "FALSE";
+
       // PostgreSQL 17 reserves OIDs below 16384 for initdb, not normal DDL.
       // pg_depend omits pinned references; it is not an inventory of user objects.
+      // On Azure Database for PostgreSQL 17 Flexible Server, Microsoft provisions
+      // superuser-owned (`azuresu`) `pg_catalog` extensions (`azure`, `pgaadauth`),
+      // the built-in `replication` role, the `azuresu` `search_path=pg_catalog`
+      // cluster setting, `azure_pg_admin` ownership/ACL on `public`, and the
+      // standard `postgres` database comment. Allowlist only those exact
+      // Azure-managed defaults when targeting `*.postgres.database.azure.com`.
       const result = await transaction.unsafe<Array<{
         stateCounts: unknown;
         runtimeRolePresent: boolean;
@@ -115,23 +126,46 @@ export async function inspectEmptyDatabase(
           SELECT oid, nspname FROM pg_namespace
           WHERE nspname !~ '^pg_(toast|temp)(_|$)'
         ), allowed_extensions AS (
-          SELECT oid, extname FROM pg_extension
-          WHERE (extname, extversion) IN (('plpgsql', '1.0'), ('pgcrypto', '1.3'))
-            AND extconfig IS NULL AND extcondition IS NULL
+          SELECT e.oid, e.extname, (${azureFlag} AND r.rolname = 'azuresu' AND n.nspname = 'pg_catalog'
+            AND e.extname IN ('azure', 'pgaadauth')) AS is_azure_managed
+          FROM pg_extension e
+          JOIN pg_roles r ON r.oid = e.extowner
+          JOIN pg_namespace n ON n.oid = e.extnamespace
+          WHERE e.extconfig IS NULL AND e.extcondition IS NULL
+            AND (
+              (e.extname, e.extversion) IN (('plpgsql', '1.0'), ('pgcrypto', '1.3'))
+              OR (${azureFlag}
+                AND r.rolname = 'azuresu'
+                AND n.nspname = 'pg_catalog'
+                AND ((e.extname = 'azure' AND e.extversion ~ '^1\\.[0-9]+$')
+                  OR (e.extname = 'pgaadauth' AND e.extversion ~ '^1\\.[0-9]+$')))
+            )
         ), allowed_extension_objects AS (
-          SELECT 'pg_extension'::regclass AS classid, oid AS objid
+          SELECT 'pg_extension'::regclass AS classid, oid AS objid, is_azure_managed
           FROM allowed_extensions
           UNION ALL
-          SELECT d.classid, d.objid FROM pg_depend d
+          SELECT d.classid, d.objid, e.is_azure_managed FROM pg_depend d
           JOIN allowed_extensions e ON d.refobjid = e.oid
           JOIN pg_proc p ON d.classid = 'pg_proc'::regclass AND p.oid = d.objid
           JOIN pg_language l ON l.oid = p.prolang
+          JOIN pg_roles r ON r.oid = p.proowner
+          JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
-            AND l.lanname = 'c' AND p.prokind = 'f' AND p.proconfig IS NULL
-            AND ((e.extname = 'pgcrypto' AND p.probin = '$libdir/pgcrypto')
-              OR (e.extname = 'plpgsql' AND p.probin = '$libdir/plpgsql'))
+            AND p.prokind = 'f'
+            AND (
+              (l.lanname = 'c' AND p.proconfig IS NULL
+                AND ((e.extname = 'pgcrypto' AND p.probin = '$libdir/pgcrypto')
+                  OR (e.extname = 'plpgsql' AND p.probin = '$libdir/plpgsql')))
+              OR (e.is_azure_managed
+                AND r.rolname = 'azuresu'
+                AND n.nspname = 'pg_catalog'
+                AND ((e.extname = 'azure' AND l.lanname = 'c' AND p.probin = '$libdir/azure' AND p.proconfig IS NULL)
+                  OR (e.extname = 'pgaadauth' AND l.lanname = 'c' AND p.probin = 'pgaadauth' AND p.proconfig IS NULL)
+                  OR (e.extname = 'pgaadauth' AND l.lanname = 'plpgsql' AND p.probin IS NULL
+                    AND (p.proconfig IS NULL OR p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']))))
+            )
           UNION ALL
-          SELECT d.classid, d.objid FROM pg_depend d
+          SELECT d.classid, d.objid, FALSE AS is_azure_managed FROM pg_depend d
           JOIN allowed_extensions e ON d.refobjid = e.oid AND e.extname = 'plpgsql'
           JOIN pg_language l ON d.classid = 'pg_language'::regclass AND l.oid = d.objid
           WHERE d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
@@ -152,7 +186,9 @@ export async function inspectEmptyDatabase(
           SELECT 'pg_namespace'::regclass, n.oid
           FROM user_namespaces n WHERE n.oid >= 16384
           UNION ALL SELECT 'pg_authid'::regclass, oid FROM pg_roles
-            WHERE oid >= 16384 AND rolname NOT IN (session_user, 'azure_pg_admin', 'azuresu', $1, $2)
+            WHERE oid >= 16384
+              AND rolname NOT IN (session_user, 'azure_pg_admin', 'azuresu', $1, $2)
+              AND NOT (${azureFlag} AND rolname = 'replication' AND rolreplication AND NOT rolsuper)
           UNION ALL SELECT 'pg_am'::regclass, oid FROM pg_am WHERE oid >= 16384
           UNION ALL SELECT 'pg_amop'::regclass, oid FROM pg_amop WHERE oid >= 16384
           UNION ALL SELECT 'pg_amproc'::regclass, oid FROM pg_amproc WHERE oid >= 16384
@@ -195,15 +231,22 @@ export async function inspectEmptyDatabase(
                  acldefault('d', datdba) AS expected
           FROM inspected_database
           UNION ALL
-          SELECT coalesce(nspacl, acldefault('n', nspowner)),
-                 ARRAY['pg_database_owner=UC/pg_database_owner',
-                       '=U/pg_database_owner']::aclitem[]
-          FROM pg_namespace WHERE oid = 2200 AND nspname = 'public'
+          SELECT coalesce(n.nspacl, acldefault('n', n.nspowner)),
+                 CASE WHEN ${azureFlag} AND r.rolname = 'azure_pg_admin'
+                   THEN ARRAY['azure_pg_admin=UC/azure_pg_admin',
+                              '=U/azure_pg_admin']::aclitem[]
+                   ELSE ARRAY['pg_database_owner=UC/pg_database_owner',
+                              '=U/pg_database_owner']::aclitem[]
+                 END
+          FROM pg_namespace n
+          JOIN pg_roles r ON r.oid = n.nspowner
+          WHERE n.oid = 2200 AND n.nspname = 'public'
           UNION ALL
           SELECT coalesce(p.proacl, acldefault('f', p.proowner)),
                  coalesce(i.initprivs, acldefault('f', p.proowner))
           FROM pg_proc p
-          JOIN allowed_extension_objects a ON a.classid = 'pg_proc'::regclass AND a.objid = p.oid
+          JOIN allowed_extension_objects a
+            ON a.classid = 'pg_proc'::regclass AND a.objid = p.oid AND NOT a.is_azure_managed
           LEFT JOIN pg_init_privs i ON i.classoid = 'pg_proc'::regclass
             AND i.objoid = p.oid AND i.objsubid = 0
         ), counts AS (
@@ -213,14 +256,18 @@ export async function inspectEmptyDatabase(
               WHERE a.classid = o.classid AND a.objid = o.objid
             )) AS "catalogObjects",
             (SELECT count(*)::integer FROM pg_largeobject_metadata) AS "largeObjects",
-            (SELECT count(*)::integer FROM pg_db_role_setting
-              WHERE setdatabase = 0 OR setdatabase = (SELECT oid FROM inspected_database)
+            (SELECT count(*)::integer FROM pg_db_role_setting s
+              LEFT JOIN pg_roles r ON r.oid = s.setrole
+              WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM inspected_database))
+                AND NOT (${azureFlag} AND s.setdatabase = 0 AND r.rolname = 'azuresu'
+                  AND s.setconfig = ARRAY['search_path=pg_catalog'])
             ) AS "databaseSettings",
             ((SELECT count(*)::integer FROM privileges
               WHERE NOT (actual @> expected AND expected @> actual))
               + CASE WHEN EXISTS (
                 SELECT 1 FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner
-                WHERE n.oid = 2200 AND n.nspname = 'public' AND r.rolname = 'pg_database_owner'
+                WHERE n.oid = 2200 AND n.nspname = 'public'
+                  AND (r.rolname = 'pg_database_owner' OR (${azureFlag} AND r.rolname = 'azure_pg_admin'))
               ) THEN 0 ELSE 1 END
               + CASE WHEN EXISTS (
                 SELECT 1 FROM inspected_database d JOIN pg_roles r ON r.oid = d.datdba
@@ -234,9 +281,11 @@ export async function inspectEmptyDatabase(
                 WHERE a.classid = d.classoid AND a.objid = d.objoid
               ))
               + (SELECT count(*)::integer FROM pg_seclabel)
-              + (SELECT count(*)::integer FROM pg_shdescription
-                  WHERE classoid = 'pg_database'::regclass
-                    AND objoid = (SELECT oid FROM inspected_database))
+              + (SELECT count(*)::integer FROM pg_shdescription d
+                  WHERE d.classoid = 'pg_database'::regclass
+                    AND d.objoid = (SELECT oid FROM inspected_database)
+                    AND NOT (${azureFlag} AND current_database() = 'postgres'
+                      AND d.description = 'default administrative connection database'))
               + (SELECT count(*)::integer FROM pg_shseclabel
                   WHERE classoid = 'pg_database'::regclass
                     AND objoid = (SELECT oid FROM inspected_database))
