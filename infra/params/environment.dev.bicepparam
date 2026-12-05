@@ -41,8 +41,8 @@ param postgresSubnetPrefix = '10.20.0.32/27'
 
 param postgresAdministratorLogin = 'krypto_owner'
 param postgresAdministratorLoginPassword = readEnvironmentVariable('POSTGRES_ADMIN_PASSWORD_DEV')
-param postgresSkuName = 'Standard_B1ms'
-param postgresSkuTier = 'Burstable'
+param postgresSkuName = 'Standard_D2ds_v5'
+param postgresSkuTier = 'GeneralPurpose'
 param postgresStorageSizeGB = 32
 param postgresBackupRetentionDays = 35
 
