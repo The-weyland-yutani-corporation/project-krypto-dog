@@ -791,4 +791,25 @@ describe("native production promotion orchestration", () => {
     expect(() => api.validateRecoveryReceipt({ ...intent, privateProof: privateToken }, h.env)).toThrow("unknown or missing field");
     expect(() => api.validateRecoveryReceipt({ ...intent, runAttempt: 1 }, h.env)).toThrow("identity changed");
   });
+
+  it("polls bounded revision readiness after applying a shadow rollout instead of failing on transient warm-up", async () => {
+    const h = harness();
+    let shadowReadbacks = 0;
+    h.state.corruptResource = (resources) => {
+      if (h.state.mode === "shadow") {
+        shadowReadbacks += 1;
+        if (shadowReadbacks === 1) {
+          resources.WEB_APP_NAME.properties.latestReadyRevisionName = "ca-prod-web--old";
+        }
+      }
+    };
+    const sleep = jest.fn(async () => undefined);
+    const prepared = await api.runProductionPromotion({
+      phase: "prepare", github: h.github, core: h.core, owner: "owner", repo: "project",
+      env: h.env, execute: h.execute, sleep, rolloutReadyPollMs: 1,
+    });
+    expect(prepared.manualShadow.executionName).toBe("manual-shadow");
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(shadowReadbacks).toBeGreaterThanOrEqual(2);
+  });
 });

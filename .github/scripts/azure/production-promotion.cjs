@@ -220,7 +220,12 @@ function readJson(file, limit = 1_048_576) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-async function runProductionPromotion({ phase, github, core, owner, repo, env, execute, recoveryPlan }) {
+async function runProductionPromotion({
+  phase, github, core, owner, repo, env, execute, recoveryPlan,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  rolloutReadyTimeoutMs = 300_000,
+  rolloutReadyPollMs = 10_000,
+}) {
   assert(["prepare", "activate", "recover"].includes(phase), "Unknown production orchestration phase.");
   assert(!recoveryPlan || phase === "recover", "Recovery bindings cannot authorize activation.");
   const release = recoveryPlan ? null : JSON.parse(env.PRODUCTION_RELEASE);
@@ -254,6 +259,32 @@ async function runProductionPromotion({ phase, github, core, owner, repo, env, e
     verifyBinding(state, binding, env);
     verifyRuntime(state, binding, context, mode, trigger, generation);
     return state;
+  };
+  const isTransientRolloutTransition = (error, mode) => {
+    const msg = error instanceof Error ? error.message : String(error);
+    return [
+      "Web provisioning is incomplete.",
+      `The desired ${mode} revision is not ready.`,
+      "An old revision is still active.",
+      "The active revision is not the desired ready revision.",
+      `The ${mode} revision is not fully provisioned.`,
+      `The ${mode} revision is not healthy.`,
+      "An inactive revision still has running pods or an unknown replica count.",
+      "An old revision is still deprovisioning.",
+    ].some((prefix) => msg.includes(prefix));
+  };
+  const waitForRuntime = async (mode, trigger, generation) => {
+    const deadline = Date.now() + rolloutReadyTimeoutMs;
+    while (true) {
+      try {
+        return await check(mode, trigger, generation);
+      } catch (error) {
+        if (!isTransientRolloutTransition(error, mode) || Date.now() >= deadline) {
+          throw error;
+        }
+        await sleep(rolloutReadyPollMs);
+      }
+    }
   };
   const verifyQuiescence = async () => {
     await command("bash", [
@@ -460,7 +491,7 @@ async function runProductionPromotion({ phase, github, core, owner, repo, env, e
       await guard();
       await check("disabled", "Manual", 0);
       await apply();
-      await check("shadow", "Manual", generation);
+      await waitForRuntime("shadow", "Manual", generation);
       const id = logical("shadow");
       assert.equal((await manualMatches(run.run_started_at, id)).length, 0, "The manual shadow marker already exists.");
       const boundary = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -488,7 +519,7 @@ async function runProductionPromotion({ phase, github, core, owner, repo, env, e
     await check("shadow", "Manual", evidence.scheduleGeneration);
     validateProductionReport(evidence.ready, productionReportExpectations(binding, evidence, "ready"));
     await apply();
-    await check("paper", "Schedule", evidence.scheduleGeneration);
+    await waitForRuntime("paper", "Schedule", evidence.scheduleGeneration);
     const proofFile = local("scheduled-private.json");
     const observationReceiptFile = local("scheduled-observation.json");
     const id = logical("scheduled");
