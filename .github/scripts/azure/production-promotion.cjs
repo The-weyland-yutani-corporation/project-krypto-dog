@@ -79,14 +79,15 @@ function commandRunner(execute = defaultExecute) {
 }
 
 async function readSnapshot(context, read) {
-  const entries = await Promise.all(Object.entries(context.names).map(async ([key, name]) => {
+  const entries = [];
+  for (const [key, name] of Object.entries(context.names)) {
     const value = await read([
       "containerapp", ...(key === "WEB_APP_NAME" ? [] : ["job"]), "show", "--name", name,
       "--resource-group", context.group, "--subscription", context.subscription, "--output", "json",
     ]);
     assert.equal(value?.id?.toLowerCase(), context.id(key).toLowerCase(), "Azure returned another production resource.");
-    return [key, value];
-  }));
+    entries.push([key, value]);
+  }
   const snapshot = Object.fromEntries(entries);
   snapshot.revisions = await read([
     "containerapp", "revision", "list", "--name", context.names.WEB_APP_NAME, "--all",
