@@ -808,7 +808,9 @@ describe("native production promotion orchestration", () => {
       phase: "prepare", github: h.github, core: h.core, owner: "owner", repo: "project",
       env: h.env, execute: h.execute, sleep, rolloutReadyPollMs: 1,
     });
-    expect(prepared.manualShadow.executionName).toBe("manual-shadow");
+    expect(prepared).toMatchObject({
+      manualShadow: { executionName: "manual-shadow" },
+    });
     expect(sleep).toHaveBeenCalledTimes(1);
     expect(shadowReadbacks).toBeGreaterThanOrEqual(2);
   });
