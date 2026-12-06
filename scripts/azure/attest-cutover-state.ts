@@ -95,8 +95,9 @@ export async function collectCutoverObservation(
     `${prefix}/jobs/${args.dailyJob}`, `${prefix}/jobs/${args.opsJob}`,
   ];
   const suffix = ["--resource-group", args.resourceGroup, "--subscription", subscription, "--output", "json"];
-  const [web, revisions, hourly, daily, hourlyExecutions, dailyExecutions, ops] = await Promise.all([
-    read(["containerapp", "show", "--name", args.webApp, ...suffix]),
+  // Warm up Azure CLI extension/token cache sequentially before parallel reads.
+  const web = await read(["containerapp", "show", "--name", args.webApp, ...suffix]);
+  const [revisions, hourly, daily, hourlyExecutions, dailyExecutions, ops] = await Promise.all([
     read(["containerapp", "revision", "list", "--name", args.webApp, "--all", ...suffix]),
     read(["containerapp", "job", "show", "--name", args.hourlyJob, ...suffix]),
     read(["containerapp", "job", "show", "--name", args.dailyJob, ...suffix]),
