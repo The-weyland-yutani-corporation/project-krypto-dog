@@ -230,6 +230,27 @@ describe("authenticated scheduled-window Azure observation", () => {
     expect((await collectScheduledExecutionObservation(input, env, state)).execution.status).toBe("Succeeded");
   });
 
+  it("normalizes Azure execution-readback ContainerImage, empty ephemeralStorage, and cappjob-<jobName> cron secretRef while rejecting foreign secretRefs", async () => {
+    const state = fixture();
+    Object.assign(state.hourly.properties.template.containers[0], { imageType: "ContainerImage" });
+    Object.assign(state.detail.properties.template.containers[0], {
+      imageType: "ContainerImage",
+      resources: { cpu: 0.25, memory: "0.5Gi", ephemeralStorage: "" },
+    });
+    const cronEnv = state.detail.properties.template.containers[0].env.find((entry) => entry.name === "CRON_SECRET");
+    if (!cronEnv) throw new Error("Missing CRON_SECRET");
+    cronEnv.secretRef = `cappjob-${input.hourlyJob}`;
+    const result = await collectScheduledExecutionObservation(input, env, state);
+    expect(result.execution.status).toBe("Succeeded");
+
+    jest.setSystemTime(NOW);
+    const bad = fixture();
+    const badCron = bad.detail.properties.template.containers[0].env.find((entry) => entry.name === "CRON_SECRET");
+    if (!badCron) throw new Error("Missing CRON_SECRET");
+    badCron.secretRef = "cappjob-other-job";
+    await expect(collectScheduledExecutionObservation(input, env, bad)).rejects.toThrow("cron secret reference");
+  });
+
   it.each([
     ["GITHUB_REF", "refs/heads/topic"], ["GITHUB_ACTIONS", "false"], ["GITHUB_SHA", "f".repeat(40)],
     ["GITHUB_WORKFLOW_SHA", "f".repeat(40)], ["GITHUB_EVENT_NAME", "pull_request"],

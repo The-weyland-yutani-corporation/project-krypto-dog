@@ -63,9 +63,11 @@ function azureTimestamp(value: unknown): string {
 
 function schedulerTemplate(
   value: unknown, jobName: string, image: string, origin: string, namespace?: string,
+  executionReadback = false,
 ) {
   const template = templateSchema.extend({
     containers: z.array(containerSchema.extend({
+      imageType: z.literal("ContainerImage").optional(),
       probes: z.array(z.unknown()).max(0).nullish(),
       volumeMounts: z.array(z.unknown()).max(0).nullish(),
     }).strict()).length(1),
@@ -88,11 +90,31 @@ function schedulerTemplate(
     assert.equal(nonsecretValue(container, key), value, "A scheduler binding changed.");
   }
   const cron = container.env.filter((entry) => entry.name === "CRON_SECRET");
-  assert(cron.length === 1 && cron[0].secretRef === "cron-secret" && cron[0].value === undefined,
-    "The scheduler must retain its existing cron secret reference.");
+  const allowedCronSecretRefs = executionReadback
+    ? new Set(["cron-secret", `cappjob-${jobName}`])
+    : new Set(["cron-secret"]);
+  assert(
+    cron.length === 1 &&
+      typeof cron[0].secretRef === "string" &&
+      allowedCronSecretRefs.has(cron[0].secretRef) &&
+      cron[0].value === undefined,
+    "The scheduler must retain its existing cron secret reference.",
+  );
+  const normalizedResources = container.resources ? { ...container.resources } : undefined;
+  if (normalizedResources && normalizedResources.ephemeralStorage === "") {
+    delete normalizedResources.ephemeralStorage;
+  }
+  const normalizedEnv = container.env
+    .map((entry) =>
+      entry.name === "CRON_SECRET"
+        ? { name: "CRON_SECRET", secretRef: "cron-secret" }
+        : entry,
+    )
+    .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
   return {
-    ...container, env: [...container.env].sort((left, right) =>
-      left.name < right.name ? -1 : left.name > right.name ? 1 : 0),
+    ...container,
+    ...(normalizedResources ? { resources: normalizedResources } : {}),
+    env: normalizedEnv,
   };
 }
 
@@ -162,13 +184,11 @@ export async function collectScheduledExecutionObservation(
 
   async function snapshot() {
     const started = Date.now();
-    const [web, revisions, hourly, daily, ops] = await Promise.all([
-      read(["containerapp", "show", "--name", args.webApp, ...suffix]),
-      read(["containerapp", "revision", "list", "--name", args.webApp, "--all", ...suffix]),
-      read(["containerapp", "job", "show", "--name", args.hourlyJob, ...suffix]),
-      read(["containerapp", "job", "show", "--name", args.dailyJob, ...suffix]),
-      read(["containerapp", "job", "show", "--name", args.opsJob, ...suffix]),
-    ]);
+    const web = await read(["containerapp", "show", "--name", args.webApp, ...suffix]);
+    const revisions = await read(["containerapp", "revision", "list", "--name", args.webApp, "--all", ...suffix]);
+    const hourly = await read(["containerapp", "job", "show", "--name", args.hourlyJob, ...suffix]);
+    const daily = await read(["containerapp", "job", "show", "--name", args.dailyJob, ...suffix]);
+    const ops = await read(["containerapp", "job", "show", "--name", args.opsJob, ...suffix]);
     validateWebRollout({ web, revisions }, args.expectedImage, "paper");
     const resources = [web, hourly, daily, ops].map((value) => resourceSchema.parse(value));
     resources.forEach((resource, index) => assert.equal(resource.id.toLowerCase(), expectedIds[index].toLowerCase(),
@@ -243,13 +263,11 @@ export async function collectScheduledExecutionObservation(
     const candidate = windowExecution(await readJobExecutions(initial.resources.hourly, read), firstWindow);
     if (candidate?.properties.status === "Succeeded") {
       const observedAt = new Date().toISOString();
-      const [current, inventory, raw] = await Promise.all([
-        snapshot(),
-        readJobExecutions(initial.resources.hourly, read, Date.parse(observedAt)),
-        read(["rest", "--method", "get", "--url",
-          `https://management.azure.com${candidate.id}?api-version=2023-05-01`,
-          "--subscription", subscription, "--output", "json"]),
-      ]);
+      const current = await snapshot();
+      const inventory = await readJobExecutions(initial.resources.hourly, read, Date.parse(observedAt));
+      const raw = await read(["rest", "--method", "get", "--url",
+        `https://management.azure.com${candidate.id}?api-version=2023-05-01`,
+        "--subscription", subscription, "--output", "json"]);
       assert.deepEqual(current, initial, "The observed runtime or schedule changed after verified enablement.");
       const confirmed = windowExecution(inventory, firstWindow);
       assert(confirmed?.id === candidate.id && confirmed.properties.status === "Succeeded",
@@ -270,7 +288,7 @@ export async function collectScheduledExecutionObservation(
         assert.equal(completedAt, azureTimestamp(confirmed.properties.endTime), "Execution end readback disagrees.");
       }
       const template = schedulerTemplate(execution.properties.template, args.hourlyJob,
-        args.expectedImage, initial.targetOrigin, namespace);
+        args.expectedImage, initial.targetOrigin, namespace, true);
       assert.deepEqual(template, current.hourlyTemplate, "The actual execution used a different template.");
       const finished = new Date().toISOString();
       assert(Date.parse(finished) >= Date.parse(observedAt) &&
