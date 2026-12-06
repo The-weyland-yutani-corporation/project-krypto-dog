@@ -184,11 +184,14 @@ export async function collectScheduledExecutionObservation(
 
   async function snapshot() {
     const started = Date.now();
+    // Warm up Azure CLI extension/token cache sequentially before parallel reads.
     const web = await read(["containerapp", "show", "--name", args.webApp, ...suffix]);
-    const revisions = await read(["containerapp", "revision", "list", "--name", args.webApp, "--all", ...suffix]);
-    const hourly = await read(["containerapp", "job", "show", "--name", args.hourlyJob, ...suffix]);
-    const daily = await read(["containerapp", "job", "show", "--name", args.dailyJob, ...suffix]);
-    const ops = await read(["containerapp", "job", "show", "--name", args.opsJob, ...suffix]);
+    const [revisions, hourly, daily, ops] = await Promise.all([
+      read(["containerapp", "revision", "list", "--name", args.webApp, "--all", ...suffix]),
+      read(["containerapp", "job", "show", "--name", args.hourlyJob, ...suffix]),
+      read(["containerapp", "job", "show", "--name", args.dailyJob, ...suffix]),
+      read(["containerapp", "job", "show", "--name", args.opsJob, ...suffix]),
+    ]);
     validateWebRollout({ web, revisions }, args.expectedImage, "paper");
     const resources = [web, hourly, daily, ops].map((value) => resourceSchema.parse(value));
     resources.forEach((resource, index) => assert.equal(resource.id.toLowerCase(), expectedIds[index].toLowerCase(),
@@ -263,11 +266,13 @@ export async function collectScheduledExecutionObservation(
     const candidate = windowExecution(await readJobExecutions(initial.resources.hourly, read), firstWindow);
     if (candidate?.properties.status === "Succeeded") {
       const observedAt = new Date().toISOString();
-      const current = await snapshot();
-      const inventory = await readJobExecutions(initial.resources.hourly, read, Date.parse(observedAt));
-      const raw = await read(["rest", "--method", "get", "--url",
-        `https://management.azure.com${candidate.id}?api-version=2023-05-01`,
-        "--subscription", subscription, "--output", "json"]);
+      const [current, inventory, raw] = await Promise.all([
+        snapshot(),
+        readJobExecutions(initial.resources.hourly, read, Date.parse(observedAt)),
+        read(["rest", "--method", "get", "--url",
+          `https://management.azure.com${candidate.id}?api-version=2023-05-01`,
+          "--subscription", subscription, "--output", "json"]),
+      ]);
       assert.deepEqual(current, initial, "The observed runtime or schedule changed after verified enablement.");
       const confirmed = windowExecution(inventory, firstWindow);
       assert(confirmed?.id === candidate.id && confirmed.properties.status === "Succeeded",

@@ -95,13 +95,16 @@ export async function collectCutoverObservation(
     `${prefix}/jobs/${args.dailyJob}`, `${prefix}/jobs/${args.opsJob}`,
   ];
   const suffix = ["--resource-group", args.resourceGroup, "--subscription", subscription, "--output", "json"];
+  // Warm up Azure CLI extension/token cache sequentially before parallel reads.
   const web = await read(["containerapp", "show", "--name", args.webApp, ...suffix]);
-  const revisions = await read(["containerapp", "revision", "list", "--name", args.webApp, "--all", ...suffix]);
-  const hourly = await read(["containerapp", "job", "show", "--name", args.hourlyJob, ...suffix]);
-  const daily = await read(["containerapp", "job", "show", "--name", args.dailyJob, ...suffix]);
-  const hourlyExecutions = await readJobExecutions(expectedIds[1], read, Date.parse(observedAt));
-  const dailyExecutions = await readJobExecutions(expectedIds[2], read, Date.parse(observedAt));
-  const ops = await read(["containerapp", "job", "show", "--name", args.opsJob, ...suffix]);
+  const [revisions, hourly, daily, hourlyExecutions, dailyExecutions, ops] = await Promise.all([
+    read(["containerapp", "revision", "list", "--name", args.webApp, "--all", ...suffix]),
+    read(["containerapp", "job", "show", "--name", args.hourlyJob, ...suffix]),
+    read(["containerapp", "job", "show", "--name", args.dailyJob, ...suffix]),
+    readJobExecutions(expectedIds[1], read, Date.parse(observedAt)),
+    readJobExecutions(expectedIds[2], read, Date.parse(observedAt)),
+    read(["containerapp", "job", "show", "--name", args.opsJob, ...suffix]),
+  ]);
   validateDisabledRollout({ web, revisions, hourly, daily, hourlyExecutions, dailyExecutions }, args.expectedImage);
   const resources = [web, hourly, daily, ops].map((item) => resource.parse(item));
   resources.forEach((item, index) => assert.equal(item.id.toLowerCase(), expectedIds[index].toLowerCase(),
