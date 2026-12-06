@@ -40,6 +40,59 @@ safe-outputs:
     report-as-issue: false
 max-ai-credits: 5000
 max-daily-ai-credits: 20000
+pre-agent-steps:
+  - name: Collect standing mission WIP snapshot
+    uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+    with:
+      script: |
+        const fs = require("node:fs");
+        const { owner, repo } = context.repo;
+        const goals = (await github.paginate(github.rest.issues.listForRepo, {
+          owner,
+          repo,
+          state: "open",
+          labels: "factory:autonomous-goal",
+          per_page: 100,
+        })).filter((issue) => !issue.pull_request);
+        const snapshot = {
+          goalCount: goals.length,
+          goalNumber: goals.length === 1 ? goals[0].number : null,
+          goalTitle: goals.length === 1 ? goals[0].title : null,
+          openSubIssues: [],
+          openNonBlockedOpportunityCount: 0,
+          openInFlightCount: 0,
+        };
+        if (goals.length === 1) {
+          const subIssues = (await github.paginate(
+            "GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues",
+            { owner, repo, issue_number: goals[0].number, per_page: 100 },
+          )).filter((issue) => issue.state === "open" && !issue.pull_request);
+          const inFlightLabels = new Set([
+            "factory:claimed",
+            "factory:implementing",
+            "factory:pr-open",
+            "factory:repairing",
+          ]);
+          for (const item of subIssues) {
+            const labels = (item.labels || [])
+              .map((label) => (typeof label === "string" ? label : label.name))
+              .filter(Boolean);
+            const labelSet = new Set(labels);
+            if (labelSet.has("opportunity") && !labelSet.has("blocked")) {
+              snapshot.openNonBlockedOpportunityCount += 1;
+            }
+            if (labels.some((label) => inFlightLabels.has(label))) {
+              snapshot.openInFlightCount += 1;
+            }
+            snapshot.openSubIssues.push({
+              number: item.number,
+              title: item.title,
+              labels,
+            });
+          }
+        }
+        fs.mkdirSync("/tmp/gh-aw", { recursive: true });
+        fs.writeFileSync("/tmp/gh-aw/mission-wip.json", `${JSON.stringify(snapshot, null, 2)}\n`);
 ---
 
 # Opportunity Discovery
@@ -51,9 +104,14 @@ workflow at most once per UTC day. Read the capital/profit hypothesis from
 
 ## WIP gate (check this first)
 
-Count open `opportunity` issues belonging to the standing mission that do
-**not** have label `blocked`. If that count is **≥ 20**, call `noop` with
-"mission backlog WIP limit reached". Unowned legacy backlog is not new mission WIP.
+Read `/tmp/gh-aw/mission-wip.json`, which the trusted pre-agent step populated
+from the standing `factory:autonomous-goal` issue's native GitHub `sub_issues`.
+Use `openNonBlockedOpportunityCount` from `/tmp/gh-aw/mission-wip.json` as the
+authoritative count of open `opportunity` issues belonging to the standing
+mission that do **not** have label `blocked`. If that count is **≥ 20**, call
+`noop` with "mission backlog WIP limit reached". **Never** compute the mission
+WIP count from repo-wide `gh issue list --label opportunity` — unowned legacy
+backlog is not new mission WIP.
 
 Also require exactly one open parent goal carrying `factory:autonomous-goal`.
 Verify its body and allowed scope against the `autonomy` section of

@@ -1048,6 +1048,28 @@ describe("native paper-promotion job contract", () => {
     expect(job("release-recovered-fence")["timeout-minutes"]).toBe(30);
   });
 
+  it("starts an existing stopped PostgreSQL Flexible Server before dev what-if and prod cutover admission", () => {
+    const devStart = step("deploy-environment", "Ensure existing dev PostgreSQL server is running", development);
+    expect(devStart.if).toBe("steps.render.outputs.postgres_exists == 'true'");
+    expect(devStart.run).toContain("bash .github/scripts/azure/ensure-postgres-running.sh");
+    expectBefore("deploy-environment", "Render environment.dev.bicepparam", devStart.name, development);
+    expectBefore("deploy-environment", devStart.name, "What-if infra/environment.bicep", development);
+
+    const prodStart = step("force-disable-rollout", "Ensure existing prod PostgreSQL server is running");
+    expect(prodStart.if).toBe("steps.detect.outputs.postgres_exists == 'true'");
+    expect(prodStart.run).toContain("bash .github/scripts/azure/ensure-postgres-running.sh");
+    expectBefore(
+      "force-disable-rollout",
+      "Detect a complete existing release or a genuinely fresh environment",
+      prodStart.name,
+    );
+    expectBefore(
+      "force-disable-rollout",
+      prodStart.name,
+      "Acquire the exact source release's owned cutover fence",
+    );
+  });
+
   it.each(Object.keys(evidence.PRODUCTION_JOB_NAMES)
     .filter((id) => !["gate", "recover-paper", "release-recovered-fence", "publish-production-failure"].includes(id))
     .flatMap((id) => ["failure", "cancelled"].map((result) => [id, result])))(

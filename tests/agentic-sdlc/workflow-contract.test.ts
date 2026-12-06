@@ -493,4 +493,13 @@ describe("agentic SDLC workflow contracts", () => {
     expect(reconciler).toContain("Security Review");
     expect(reconciler).toContain("Trading Safety Review");
   });
+
+  it("computes Opportunity Discovery mission WIP strictly from standing-goal sub-issues", () => {
+    const discovery = read(".github/workflows/opportunity-discovery.md");
+    expect(discovery).toContain("pre-agent-steps:");
+    expect(discovery).toContain("GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues");
+    expect(discovery).toContain("/tmp/gh-aw/mission-wip.json");
+    expect(discovery).toContain("openNonBlockedOpportunityCount");
+    expect(discovery).toContain("gh issue list --label opportunity");
+  });
 });
