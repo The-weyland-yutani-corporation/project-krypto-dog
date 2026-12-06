@@ -208,6 +208,7 @@ jobs:
           echo "principal_id=${principal_id}" >> "$GITHUB_OUTPUT"
 
       - name: Render environment.dev.bicepparam
+        id: render
         run: |
           set -euo pipefail
           pg_count="$(az postgres flexible-server list \
@@ -215,8 +216,14 @@ jobs:
             --query "[?name=='psql-krypto-dev02'] | length(@)" \
             --output tsv)"
           case "${pg_count}" in
-            0) credential_mode=initialize ;;
-            1) credential_mode=preserve ;;
+            0)
+              credential_mode=initialize
+              echo "postgres_exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            1)
+              credential_mode=preserve
+              echo "postgres_exists=true" >> "$GITHUB_OUTPUT"
+              ;;
             *)
               echo "Unexpected PostgreSQL server count '${pg_count}' in '${DEV_RESOURCE_GROUP_NAME}'." >&2
               exit 1
@@ -227,6 +234,14 @@ jobs:
             --out /tmp/environment.dev.resolved.bicepparam \
             --set REPLACE_WITH_BOOTSTRAP_DEV_IDENTITY_PRINCIPAL_ID="${{ steps.identity.outputs.principal_id }}" \
             --set-string-param postgresCredentialMode="${credential_mode}"
+
+      - name: Ensure existing dev PostgreSQL server is running
+        if: steps.render.outputs.postgres_exists == 'true'
+        run: |
+          set -euo pipefail
+          bash .github/scripts/azure/ensure-postgres-running.sh \
+            --resource-group "${DEV_RESOURCE_GROUP_NAME}" \
+            --server-name psql-krypto-dev02
 
       - name: What-if infra/environment.bicep
         env:

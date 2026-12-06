@@ -21,6 +21,7 @@ on:
     paths:
       - "infra/**"
       - ".github/scripts/azure/**"
+      - ".github/workflows/azure-deploy-dev.yml"
       - ".github/workflows/azure-deploy-prod.yml"
       - ".github/workflows/azure-infra-validate.yml"
   workflow_dispatch:
@@ -152,3 +153,6 @@ jobs:
 
       - name: Self-test evidence download (public blob and private Log Analytics readback)
         run: bash .github/scripts/azure/tests/test-download-evidence.sh
+
+      - name: Self-test PostgreSQL Flexible Server auto-start helper
+        run: bash .github/scripts/azure/tests/test-ensure-postgres-running.sh

@@ -301,6 +301,14 @@ jobs:
           echo "foundation_kind=$(printf '%s' "${inventory}" | jq -er '.kind')" >> "$GITHUB_OUTPUT"
           echo "Resource inventory classified; missing workloads do not authorize database initialization."
 
+      - name: Ensure existing prod PostgreSQL server is running
+        if: steps.detect.outputs.postgres_exists == 'true'
+        run: |
+          set -euo pipefail
+          bash .github/scripts/azure/ensure-postgres-running.sh \
+            --resource-group "${PROD_RESOURCE_GROUP_NAME}" \
+            --server-name "${POSTGRES_SERVER_NAME}"
+
       - name: Resolve the currently-deployed release SHA and image digest
         id: current
         if: steps.detect.outputs.existing_release == 'true'
