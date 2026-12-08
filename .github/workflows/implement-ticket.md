@@ -98,8 +98,10 @@ when every claim invariant passes.
 
 ## Assign
 
-- Use `assign-to-agent` exactly once for the claimed issue.
-- Use the configured `project-krypto-dev` custom agent and `main` base branch.
+- Call `assign_to_agent` exactly once for the claimed issue with `agent: "copilot"`.
+  The workflow's `safe-outputs.assign-to-agent` configuration already binds custom
+  agent `project-krypto-dev` and base branch `main`; never pass `"project-krypto-dev"`
+  as the `agent` argument.
 - Add one status comment containing the claim nonce and assignment result.
 - Do not edit repository files in this workflow.
 - Do not create a pull request directly; the coding-agent session owns the PR.
