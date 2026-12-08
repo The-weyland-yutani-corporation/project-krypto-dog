@@ -84,10 +84,13 @@ when every claim invariant passes.
    to equal `${{ github.event.inputs.claim_nonce }}`, its issue number to match,
    and its lease to be unexpired.
 4. Require the active repository-authorized `factory:autonomous-goal` matching
-   `.github/agentic-policy.json`, complete acceptance criteria,
-   validation plan, scope/non-goals, risk assessment, rollback statement,
-   closed dependencies, and valid `Allowed paths` containing only exact
-   repo-relative files or terminal `path/**` globs.
+   `.github/agentic-policy.json`, complete `Acceptance criteria`,
+   `Validation plan`, `Scope and non-goals`, declared `Risk tier`
+   (`risk:routine`, `risk:sensitive`, or `risk:boundary`, matching the issue's
+   risk label; no separate prose risk-assessment section is required),
+   `Rollback or safe reversal`, closed `Dependencies` (or `None`), and valid
+   `Allowed paths` containing only exact repo-relative files or terminal
+   `path/**` globs.
    Require exactly one `factory-control` issue in `factory-mode:active`.
    Verify that its latest activation-label event was applied by a human.
    Do not assign while paused or shadow, even if the earlier claim is valid.
