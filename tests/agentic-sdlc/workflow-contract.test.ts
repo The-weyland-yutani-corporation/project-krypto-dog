@@ -205,6 +205,7 @@ describe("agentic SDLC workflow contracts", () => {
     expect(triggerBlock).not.toContain("issues:");
     expect(implementTicket).toContain("assign-to-agent:");
     expect(implementTicket).toContain("custom-agent: project-krypto-dev");
+    expect(implementTicket).toContain('agent: "copilot"');
     expect(implementTicket).toContain("Require attested factory activation before assignment");
     expect(implementTicket).toContain("resolveHumanAttestedFactoryMode");
     expect(implementTicket).toContain(
