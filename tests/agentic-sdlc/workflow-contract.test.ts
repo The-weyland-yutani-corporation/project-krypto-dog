@@ -295,9 +295,7 @@ describe("agentic SDLC workflow contracts", () => {
     expect(ci).toContain("correlation_id:");
     expect(ci).toContain("head_sha:");
     expect(ci).toContain("Verify dispatched head");
-    expect(ci).toContain(
-      "github.event_name == 'workflow_dispatch' && inputs.head_sha != ''",
-    );
+    expect(ci).toContain("if: inputs.head_sha != ''");
     for (const workflow of [
       codeReview,
       qaReview,
@@ -370,14 +368,27 @@ describe("agentic SDLC workflow contracts", () => {
     expect(wrapper.jobs.validate.with.head_sha).toBe("${{ inputs.head_sha }}");
     expect(wrapper["cache-mode"]).toBe("read");
     expect(shared.jobs["held-out"]["cache-mode"]).toBe("none");
+    const independent = shared.jobs["held-out"].steps;
+    expect(independent[0].with.ref).toBe("${{ github.workflow_sha }}");
+    expect(independent.at(-1).run).toContain("docker run --rm --network none --read-only --user node");
+    expect(independent.at(-1).run).toContain("target=/app/suite,readonly");
     expect(shared.on).toHaveProperty("workflow_call");
     expect(shared.on).not.toHaveProperty("workflow_dispatch");
     expect(parse(devDeploy).on.workflow_run.workflows).toEqual([shared.name]);
     expect(wrapper.name).not.toEqual(shared.name);
-    const producer = shared.jobs["publish-dispatched-evidence"];
+    const producer = wrapper.jobs["publish-dispatched-evidence"];
+    expect(producer.needs).toBe("validate");
+    expect(producer.steps[0].env.QUALITY_RESULT).toBe("${{ needs.validate.outputs.quality }}");
+    expect(producer.steps[0].env.POSTGRES_RESULT).toBe("${{ needs.validate.outputs.postgres }}");
+    expect(producer.steps[1].with.name).toBe("factory-receipt-${{ inputs.head_sha }}-${{ github.run_attempt }}");
+    expect(shared.jobs["publish-dispatched-evidence"]).toBeUndefined();
+    for (const job of ["quality", "postgres", "harness-integrity"]) {
+      const gate = shared.jobs[job].steps.find((step: { name: string }) => step.name?.startsWith("Verify dispatched") || step.name?.startsWith("Verify the dispatched"));
+      expect(gate.if).toBe("inputs.head_sha != ''");
+      expect(gate.run).toContain('test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD_SHA}"');
+    }
     for (const job of ["held-out", "harness-integrity"]) {
-      expect(producer.needs).toContain(job);
-      expect(producer.steps[0].env.QUALITY_RESULT).toContain(`needs.${job}.result == 'success'`);
+      expect(shared.on.workflow_call.outputs.quality.value).toContain(`jobs.${job}.result == 'success'`);
       expect(shared.jobs[job].permissions).toEqual({ contents: "read" });
     }
   });

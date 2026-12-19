@@ -18,7 +18,6 @@ on:
 
 permissions:
   contents: read
-  checks: write
 
 jobs:
   validate:
@@ -30,3 +29,51 @@ jobs:
     with:
       head_sha: ${{ inputs.head_sha }}
       correlation_id: ${{ inputs.correlation_id }}
+
+  publish-dispatched-evidence:
+    name: Publish dispatched head evidence
+    needs: validate
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      github.actor == 'github-actions[bot]' && github.triggering_actor == github.actor &&
+      (needs.validate.result == 'success' || needs.validate.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+    steps:
+      - name: Bind CI results to the validated PR head
+        uses: actions/github-script@v9
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}
+          QUALITY_RESULT: ${{ needs.validate.outputs.quality }}
+          POSTGRES_RESULT: ${{ needs.validate.outputs.postgres }}
+        with:
+          script: |
+            const sha = process.env.EXPECTED_HEAD_SHA;
+            if (!/^[0-9a-f]{40}$/.test(sha || "")) {
+              throw new Error("Expected an exact validated commit SHA.");
+            }
+            const checks = [];
+            for (const [name, result] of [
+              ["Quality and evidence gates", process.env.QUALITY_RESULT],
+              ["PostgreSQL migrations and execution", process.env.POSTGRES_RESULT],
+            ]) {
+              const { data: published } = await github.rest.checks.create({
+                ...context.repo, name, head_sha: sha, status: "completed",
+                conclusion: result === "success" ? "success" : "failure",
+                details_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+                output: { title: `${name}: ${result}`, summary: `Trusted CI dispatch validated commit ${sha}. Job result: ${result}.` },
+              });
+              checks.push({ id: published.id, name, conclusion: published.conclusion });
+            }
+            require("node:fs").writeFileSync(require("node:path").join(process.env.RUNNER_TEMP, "receipt.json"), JSON.stringify({
+              schemaVersion: 1, runId: context.runId,
+              runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT), headSha: sha, checks,
+            }));
+      - name: Preserve trusted CI receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: factory-receipt-${{ inputs.head_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
+          retention-days: 7

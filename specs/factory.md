@@ -58,8 +58,9 @@
   blocks review; it never authorizes an alternate run, weaker review, or merge.
 - The dispatched quality receipt also requires exact-head harness integrity
   and trusted scenarios. The latter exercises the proposed controllers and
-  policy with the workflow revision's tests, dependencies and routing corpus
-  in a read-only job separate from the check publisher.
+  policy with the workflow revision's tests, dependencies and routing corpus.
+  Candidate code runs as a non-root user in a read-only, networkless
+  container without runner credentials, repository metadata or shared cache.
   Reconciler dispatches use `agentic-ci.yml`, which calls the shared CI
   implementation. Only the ordinary CI workflow is a release trigger;
   dispatching a PR check must not supersede the deployed `main` revision's
