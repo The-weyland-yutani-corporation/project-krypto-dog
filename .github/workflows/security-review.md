@@ -2,7 +2,9 @@
 description: Security review for PRs and labeled issues.
 run-name: "${{ inputs.correlation_id || 'Security Review' }}"
 concurrency:
-  group: security-review-${{ inputs.head_sha || github.event.pull_request.number || github.event.issue.number || inputs.target || github.ref }}
+  # Filtered events must reach the native skipped-job inventory, not cancel another run.
+  group: security-review-${{ inputs.head_sha || github.event.pull_request.number || github.event.issue.number || inputs.target || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'security-review' && github.run_id || 'review' }}
+  job-discriminator: ${{ github.run_id }}
   cancel-in-progress: true
 on:
   bots: ["github-actions[bot]"]

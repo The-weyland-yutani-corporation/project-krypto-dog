@@ -6,6 +6,7 @@ import { archive } from "./receipt-archive-fixture";
 const signals = jest.requireActual<{
   verifyFeedbackCycle(input: object): Promise<void>;
   recordSignal(input: object): Promise<{ issue: { number: number }; created: boolean }>;
+  recordWorkflowFailure(input: object): Promise<{ issue: { body: string }; created: boolean }>;
   assertTriageTarget(input: object): Promise<void>;
 }>("../../.github/scripts/agentic-signals.cjs");
 const { runFactoryIntake } = jest.requireActual<{
@@ -130,7 +131,7 @@ function feedbackFixture() {
     },
   };
   const input = { github, ...context.repo, core, repositoryId: 456, releaseSha: f.sha };
-  return { input, state, observation, create, update, dispatch, outcome, createComment, worker, stored,
+  return { input, state, observation, create, update, dispatch, outcome, createComment, worker, stored, f,
     run: () => signals.verifyFeedbackCycle(input) };
 }
 
@@ -179,5 +180,22 @@ describe("scheduled paper observation back to intake", () => {
     expect(h.create).toHaveBeenCalledTimes(1);
     expect(h.createComment).toHaveBeenCalledTimes(1);
     expect(h.stored[0].labels).toEqual(["agentic-factory", "needs-triage", "priority:P0"]);
+  });
+
+  it.each([true, false])("binds scheduler incidents to an older deployed release only with matching evidence (%s)", async (matches) => {
+    const h = feedbackFixture();
+    const { github } = h.input;
+    const observer = {
+      ...h.f.run, id: h.observation.observerRunId, run_attempt: 1, head_sha: "d".repeat(40),
+      path: ".github/workflows/factory-scheduler-health.yml", conclusion: "failure",
+    };
+    h.observation.state = "database-stopped";
+    if (!matches) h.observation.generation++;
+    github.rest.actions.getWorkflowRun.mockResolvedValueOnce({ data: observer });
+    const context = { repo: { owner: "owner", repo: "project" }, payload: { workflow_run: observer, repository: observer.repository } };
+    const { issue } = await signals.recordWorkflowFailure({ github, context });
+    expect(issue.body).toContain(matches ? "paper-database-stopped" : "paper-scheduler-unknown");
+    expect(issue.body).toContain(matches ? h.f.sha : observer.head_sha);
+    expect(h.dispatch).not.toHaveBeenCalled();
   });
 });

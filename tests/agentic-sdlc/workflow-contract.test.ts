@@ -247,6 +247,17 @@ describe("agentic SDLC workflow contracts", () => {
   });
 
   it.each([
+    ["security-review", "security-review"],
+    ["qa-test-plan", "needs-qa"],
+    ["trading-safety-review", "trading-safety"],
+  ])("keeps skipped labels from cancelling the requested %s review before activation", (id, label) => {
+    const compiled = parse(read(`.github/workflows/${id}.lock.yml`));
+    expect(compiled.concurrency.group).toContain(`github.event.label.name != '${label}' && github.run_id || 'review'`);
+    expect(compiled.jobs.activation.if).toContain(`github.event.label.name == '${label}'`);
+    expect(compiled.jobs.conclusion.concurrency.group).toContain("github.run_id");
+  });
+
+  it.each([
     ["code", codeReview],
     ["security", securityReview],
     ["trading safety", tradingSafetyReview],

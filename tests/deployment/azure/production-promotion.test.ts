@@ -341,11 +341,12 @@ describe("native production promotion orchestration", () => {
     for (const directory of owned.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  it.each(["healthy", "hourly-failed", "daily-failed", "hourly-missing", "unverified"])(
+  it.each(["healthy", "hourly-failed", "daily-failed", "hourly-missing", "database-stopped", "wrong-server", "unverified"])(
     "observes %s against actual production evidence without starting or changing a job",
     async (expected) => {
       const h = harness("paper");
       const { f, env, github } = h;
+      env.POSTGRES_SERVER_NAME = "psql-fixture";
       jest.setSystemTime(new Date(f.time(100)));
       h.state.monitoringEnabled = expected !== "unverified";
       h.state.monitoringAt = String(Math.floor(Date.parse(f.time(20)) / 1000));
@@ -354,6 +355,12 @@ describe("native production promotion orchestration", () => {
       }));
       const execute = jest.fn(async (command: string, args: string[]) => {
         const url = args[args.indexOf("--url") + 1];
+        if (command === "az" && args[0] === "rest" && url.includes("/flexibleServers/")) {
+          return JSON.stringify({
+            id: expected === "wrong-server" ? "/another/server" : new URL(url).pathname,
+            properties: { state: expected === "database-stopped" ? "Stopped" : "Ready" },
+          });
+        }
         if (command === "az" && args[0] === "rest" && url.includes("/executions?")) {
           const hourly = url.includes(names.PROD_HOURLY_JOB_NAME);
           const id = new URL(url).pathname;
@@ -368,6 +375,7 @@ describe("native production promotion orchestration", () => {
       });
       const observation = api.observePaperScheduler({ github, owner: "owner", repo: "project", env, execute });
       if (expected === "unverified") await expect(observation).rejects.toThrow("monitoring is not armed");
+      else if (expected === "wrong-server") await expect(observation).rejects.toThrow("PostgreSQL readiness is unverified");
       else await expect(observation).resolves.toMatchObject({ state: expected, productionRunId: f.run.id });
       expect(execute.mock.calls.every(([command, args]) => command === "az" &&
         (args.includes("show") || args.includes("list") || args.slice(0, 3).join(" ") === "rest --method get"))).toBe(true);

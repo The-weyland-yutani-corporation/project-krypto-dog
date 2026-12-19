@@ -242,8 +242,17 @@ async function observePaperScheduler({ github, owner, repo, env, execute }) {
     Array.isArray(rule.properties.actions?.actionGroups) && rule.properties.actions.actionGroups.length &&
     floor >= evidence.scheduleGeneration * 1000 && floor <= enabled && enabled <= Date.now(),
   "Missing-success monitoring is not armed for this schedule.");
-  let state = "healthy";
+  const server = required(env.POSTGRES_SERVER_NAME, /^[a-z][a-z0-9-]{0,62}$/, "Production PostgreSQL server");
+  const serverId = `/subscriptions/${context.subscription}/resourceGroups/${context.group}` +
+    `/providers/Microsoft.DBforPostgreSQL/flexibleServers/${server}`;
+  const database = await read(["rest", "--method", "get", "--url",
+    `https://management.azure.com${serverId}?api-version=2024-08-01`, "--subscription", context.subscription, "--output", "json"]);
+  assert(database.id?.toLowerCase() === serverId.toLowerCase() && ["Ready", "Stopped"].includes(database.properties?.state),
+    "Production PostgreSQL readiness is unverified.");
+  // A historical success must not mask a database that has since stopped.
+  let state = database.properties.state === "Stopped" ? "database-stopped" : "healthy";
   for (const key of ["PROD_HOURLY_JOB_NAME", "PROD_DAILY_JOB_NAME"]) {
+    if (state === "database-stopped") break;
     const executions = await readJobExecutions(context.id(key), read);
     const latest = executions.map(({ properties }) => {
       const start = Date.parse(properties.startTime);

@@ -48,6 +48,7 @@ jobs:
         env:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           PROD_RESOURCE_GROUP_NAME: ${{ vars.PROD_RESOURCE_GROUP_NAME }}
+          POSTGRES_SERVER_NAME: psql-krypto-prod02
           WEB_APP_NAME: ca-prod-web
           PROD_HOURLY_JOB_NAME: caj-prod-agent-run
           PROD_DAILY_JOB_NAME: caj-prod-daily-summary

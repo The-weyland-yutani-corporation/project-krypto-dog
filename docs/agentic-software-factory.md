@@ -114,6 +114,11 @@ must be established by actual hosted execution, not inferred from presence.
 2. **Reconcile production first.** Compare retained recovery and fence evidence
    with actual Azure state. Unknown ownership is a stop, not permission to
    retry. Follow [operations](../specs/operations.md) for protected recovery.
+   `paper-database-stopped` means the production database service was stopped
+   at observation time. The factory pause does not stop scheduled app jobs.
+   The observer cannot start the server. The protected operator release can
+   start the existing server after admission; verify ownership, accounting
+   and a fresh scheduled execution before treating it as recovered.
    A verified, scheduled paper baseline for current `main` is required; the
    factory cannot perform first activation. Never clear account stops.
 3. **Check readiness on protected `main`.** Run **Factory Scheduler Health**

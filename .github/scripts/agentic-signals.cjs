@@ -109,6 +109,7 @@ async function recordWorkflowFailure({ github, context }) {
   const match = /^\.github\/workflows\/([a-z0-9-]+)(?:\.lock)?\.yml$/.exec(run.path);
   assert(match, "Invalid failed workflow source.");
   let kind = `${match[1]}-${run.conclusion.replaceAll("_", "-")}`;
+  let sha = run.head_sha;
   if (run.path === `.github/workflows/${OBSERVER}`) {
     const name = `scheduler-health-${run.run_attempt}`;
     const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
@@ -118,13 +119,23 @@ async function recordWorkflowFailure({ github, context }) {
     if (artifacts.some((item) => item.name === name && item.expired === false)) {
       const result = await loadRunArchive({ github, owner, repo, run, name });
       if (result.observerRunId === run.id && result.observerAttempt === run.run_attempt &&
-          result.releaseSha === run.head_sha && ["hourly-failed", "hourly-missing", "daily-failed"].includes(result.state)) {
-        kind = `paper-${result.state}`;
+          /^[a-f0-9]{40}$/.test(result.releaseSha) &&
+          ["database-stopped", "hourly-failed", "hourly-missing", "daily-failed"].includes(result.state)) {
+        // The trusted observer runs on main even when Azure still serves an
+        // older release. Only verified delivery can bind this diagnostic.
+        const observed = await production.inspectProductionDelivery({
+          github, owner, repo, repositoryId: run.repository.id, releaseSha: result.releaseSha,
+        });
+        if (observed.state === "success" && result.productionRunId === observed.receipt.runId &&
+            result.productionAttempt === observed.receipt.runAttempt && result.generation === observed.receipt.evidence.scheduleGeneration) {
+          kind = `paper-${result.state}`;
+          sha = result.releaseSha;
+        }
       }
     }
   }
   return recordSignal({ github, owner, repo, signal: {
-    kind, runId: run.id, attempt: run.run_attempt, sha: run.head_sha,
+    kind, runId: run.id, attempt: run.run_attempt, sha,
   } });
 }
 

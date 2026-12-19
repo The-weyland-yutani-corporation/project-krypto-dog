@@ -45,6 +45,10 @@
   migrations, and code review; sensitive/boundary changes add QA and applicable
   security/trading-safety checks. Boundary risk alone does not require a human.
   Malformed or missing evidence never authorizes merge.
+  GH-AW filters label events after GitHub admits workflow concurrency.
+  Unrelated labels use run-specific groups so they cannot cancel a requested
+  specialist review, or each other, before the skipped jobs are recorded.
+  A cancelled run with no job inventory is still not proof of zero usage.
 - PR reviewers establish the exact base/head revisions and inspect their
   committed merge-base-to-head diff. Restored trusted instructions, synthetic
   merge checkouts, and physical file modes are not evidence of PR changes.
