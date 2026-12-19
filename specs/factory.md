@@ -101,6 +101,10 @@
   checked SHA. It does not leave a future head armed for auto-merge.
   Review runs also require the controller's immutable dispatch receipt and
   random nonce, with the original and rerun actor verified as the trusted bot.
+  GitHub may replace a check's workflow link with a check permalink. Resolve
+  the latest matching dispatch since PR creation and match its receipt to
+  the native check ID, never a run ID inferred from the displayed link.
+  Incomplete dispatch history or a pending newer run cannot authorize merge.
   Controller reruns require the exact recorded attempt and unchanged stable
   initiating identity; another actor's rerun cannot inherit that authorization.
   Labeling an arbitrary PR never grants factory ownership. Publication repeats

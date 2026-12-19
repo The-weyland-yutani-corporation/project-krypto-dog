@@ -153,7 +153,8 @@ async function verifyCanaryHandoff({ github, owner, repo, pull, files, assignmen
     throw new Error("Canary merge is not bound to its publisher and checked head.");
   }
   const trusted = await selectTrustedCheckRuns({
-    github, owner, repo, defaultBranch: "main", serverUrl, pullNumber: pull.number, headSha, checkRuns,
+    github, owner, repo, defaultBranch: "main", serverUrl, pullNumber: pull.number,
+    pullCreatedAt: merged.created_at, headSha, checkRuns,
   });
   const approval = getAgentApprovalState(files, trusted, getDeclaredRiskLabel(merged), getRequestedChecks(merged), true);
   if (!approval.riskDataValid || !approval.approved ||

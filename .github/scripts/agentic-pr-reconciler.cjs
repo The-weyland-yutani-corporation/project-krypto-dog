@@ -2,8 +2,8 @@
 
 const { AGENTIC_POLICY } = require("./agentic-policy.cjs");
 const { isAutonomousGoal } = require("./agentic-autonomy.cjs");
-const { PR_CI_WORKFLOW, selectTrustedCheckRuns, verifyTrustedReviewEvidence } = require("./agentic-review-evidence.cjs");
-const { createDispatchRecord, isControllerDispatchedRun } = require("./agentic-dispatch.cjs");
+const { PR_CI_WORKFLOW, REVIEW_WORKFLOWS, selectTrustedCheckRuns, verifyTrustedReviewEvidence } = require("./agentic-review-evidence.cjs");
+const { createDispatchRecord, listControllerRuns } = require("./agentic-dispatch.cjs");
 const { createCreditAdmission } = require("./agentic-credit-admission.cjs");
 const {
   CODE_REVIEW_CHECK,
@@ -827,7 +827,7 @@ async function verifyAutonomousMergeCandidate({
   ]);
   const checkRuns = await selectTrustedCheckRuns({
     github, owner, repo, defaultBranch: "main", serverUrl,
-    pullNumber: pullRequest.number, headSha: pullRequest.head.sha, checkRuns: rawCheckRuns,
+    pullNumber: pullRequest.number, pullCreatedAt: pullRequest.created_at, headSha: pullRequest.head.sha, checkRuns: rawCheckRuns,
   });
   const provenance = await verifyAgentImplementationProvenance({
     github, owner, repo, pullRequest, core, copilotIdentity, allPullRequests,
@@ -842,7 +842,7 @@ async function verifyAutonomousMergeCandidate({
   if (decision.state !== "success") return { valid: false, reason: decision.description };
   const evidence = await verifyTrustedReviewEvidence({
     github, owner, repo, defaultBranch: "main", serverUrl,
-    pullNumber: pullRequest.number, headSha: pullRequest.head.sha, checkRuns,
+    pullNumber: pullRequest.number, pullCreatedAt: pullRequest.created_at, headSha: pullRequest.head.sha, checkRuns,
     requiredChecks: [...AGENTIC_POLICY.requiredContexts, ...decision.requiredSpecialistChecks],
   });
   if (evidence.valid) {
@@ -1098,7 +1098,14 @@ async function reconcileAgenticPullRequests({
     );
   }
 
-  const listRuns = async (workflowId, headSha, pullNumber) => {
+  const listRuns = async (workflowId, pullRequest) => {
+    const { number: pullNumber, head: { sha: headSha } } = pullRequest;
+    if (autonomous) {
+      return listControllerRuns({
+        github, owner, repo, defaultBranch, workflow: workflowId, pullNumber, headSha,
+        pullCreatedAt: pullRequest.created_at,
+      });
+    }
     try {
       const response = await github.rest.actions.listWorkflowRuns({
         owner,
@@ -1113,9 +1120,7 @@ async function reconcileAgenticPullRequests({
       );
       return response.data.workflow_runs
         .filter(
-          (run) => autonomous
-            ? isControllerDispatchedRun(run, { pullNumber, headSha, workflow: workflowId, defaultBranch })
-            : run.head_sha === headSha ||
+          (run) => run.head_sha === headSha ||
             (run.display_title === correlationId &&
               run.head_branch === defaultBranch &&
               run.event === "workflow_dispatch"),
@@ -1384,20 +1389,11 @@ async function reconcileAgenticPullRequests({
           { id: pullRequest.node_id },
         );
       }
-      if (autonomous && !getLabels(pullRequest).has(AUTO_MERGE_LABEL)) {
+      if (autonomous && (factoryMode !== FACTORY_MODES.ACTIVE || !getLabels(pullRequest).has(AUTO_MERGE_LABEL))) {
         continue;
       }
-      const [
-        files,
-        reviews,
-        commits,
-        rawCheckRuns,
-        rawCiRuns,
-        rawReviewRuns,
-        rawQaRuns,
-        rawSecurityRuns,
-        rawTradingSafetyRuns,
-      ] = await Promise.all([
+      const workflows = [...new Set(Object.values(REVIEW_WORKFLOWS))];
+      const [files, reviews, commits, rawCheckRuns, runEntries] = await Promise.all([
           github.paginate(github.rest.pulls.listFiles, {
             owner,
             repo,
@@ -1418,24 +1414,22 @@ async function reconcileAgenticPullRequests({
             filter: "all",
             per_page: 100,
           }),
-          listRuns(PR_CI_WORKFLOW, sha, number),
-          listRuns("code-review.lock.yml", sha, number),
-          listRuns("qa-test-plan.lock.yml", sha, number),
-          listRuns("security-review.lock.yml", sha, number),
-          listRuns("trading-safety-review.lock.yml", sha, number),
+          Promise.all(workflows.map(async (workflow) => [workflow, await listRuns(workflow, pullRequest)])),
         ]);
+      const controllerRuns = new Map(runEntries);
       const checkRuns = autonomous ? await selectTrustedCheckRuns({
         github, owner, repo, defaultBranch,
         serverUrl: context.serverUrl || process.env.GITHUB_SERVER_URL || "https://github.com",
-        pullNumber: number, headSha: sha, checkRuns: rawCheckRuns,
+        pullNumber: number, pullCreatedAt: pullRequest.created_at, headSha: sha, checkRuns: rawCheckRuns,
+        controllerRuns,
       }) : rawCheckRuns;
-      const dispatchedRuns = (runs) =>
-        runs.filter((run) => run.event === "workflow_dispatch");
-      const ciRuns = autonomous ? dispatchedRuns(rawCiRuns) : rawCiRuns;
-      const reviewRuns = dispatchedRuns(rawReviewRuns);
-      const qaRuns = dispatchedRuns(rawQaRuns);
-      const securityRuns = dispatchedRuns(rawSecurityRuns);
-      const tradingSafetyRuns = dispatchedRuns(rawTradingSafetyRuns);
+      const dispatchedRuns = (name) =>
+        controllerRuns.get(REVIEW_WORKFLOWS[name]).filter((run) => run.event === "workflow_dispatch");
+      const ciRuns = controllerRuns.get(PR_CI_WORKFLOW);
+      const reviewRuns = dispatchedRuns(REVIEW_CHECK_NAME);
+      const qaRuns = dispatchedRuns(QA_CHECK_NAME);
+      const securityRuns = dispatchedRuns(SECURITY_CHECK_NAME);
+      const tradingSafetyRuns = dispatchedRuns(TRADING_SAFETY_CHECK_NAME);
       await cancelDeprecatedPolicyChecks(
         sha,
         pullRequest.html_url,
@@ -1674,7 +1668,7 @@ async function reconcileAgenticPullRequests({
           const evidence = await verifyTrustedReviewEvidence({
             github, owner, repo, defaultBranch,
             serverUrl: context.serverUrl || process.env.GITHUB_SERVER_URL || "https://github.com",
-            pullNumber: number, headSha: sha, checkRuns,
+            pullNumber: number, pullCreatedAt: pullRequest.created_at, headSha: sha, checkRuns,
             requiredChecks: [...AGENTIC_POLICY.requiredContexts, ...policy.requiredSpecialistChecks],
           });
           if (!evidence.valid) {
@@ -1733,11 +1727,7 @@ async function reconcileAgenticPullRequests({
         continue;
       }
 
-      const healRuns = await listRuns(
-        "pr-self-heal.lock.yml",
-        sha,
-        number,
-      );
+      const healRuns = await listRuns("pr-self-heal.lock.yml", pullRequest);
       if (healRuns.length === 0) {
         await dispatchForPullRequest(
           "pr-self-heal.lock.yml",

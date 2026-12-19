@@ -731,6 +731,7 @@ describe("agentic PR reconciler integration", () => {
 
   it.each([false, true])("fails closed after an activation timeline error (autonomous=%s)", async (autonomous) => {
     const { mocks, core } = await reconcile({ autonomous, controlTimelineError: true });
+    if (autonomous) expect(mocks.listWorkflowRuns).not.toHaveBeenCalled();
     expect(mocks.createWorkflowDispatch).not.toHaveBeenCalled();
     expect(mocks.addLabels).not.toHaveBeenCalled();
     expect(autoMergeCalls(mocks.graphql)).toHaveLength(0);

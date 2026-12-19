@@ -2,7 +2,7 @@
 
 const { AGENTIC_POLICY } = require("./agentic-policy.cjs");
 const { loadRunReceipt } = require("./agentic-receipt.cjs");
-const { verifyControllerDispatch } = require("./agentic-dispatch.cjs");
+const { listControllerRuns, verifyControllerDispatch } = require("./agentic-dispatch.cjs");
 const PR_CI_WORKFLOW = "agentic-ci.yml";
 const REVIEW_WORKFLOWS = Object.freeze({
   "Quality and evidence gates": PR_CI_WORKFLOW,
@@ -13,45 +13,50 @@ const REVIEW_WORKFLOWS = Object.freeze({
   [AGENTIC_POLICY.tradingSafetyCheckName]: "trading-safety-review.lock.yml",
 });
 
+// GitHub can replace details_url with /runs/<check ID>. Find the producer
+// from its dispatch, then join its immutable verdict to the native check.
+async function latestVerdict(context, knownRuns) {
+  const { github, owner, repo, workflow, pullNumber, headSha } = context;
+  const [latest] = knownRuns ?? await listControllerRuns(context);
+  if (!latest || latest.status !== "completed") return null;
+  const { data: run } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: latest.id });
+  if (run.id !== latest.id || run.run_attempt !== latest.run_attempt || run.display_title !== latest.display_title ||
+      run.repository?.full_name?.toLowerCase() !== `${owner}/${repo}`.toLowerCase() ||
+      run.path !== `.github/workflows/${workflow}` || run.status !== "completed" ||
+      !await verifyControllerDispatch({ ...context, run })) return null;
+  const receipt = await loadRunReceipt({ github, owner, repo, run, headSha });
+  if (workflow !== PR_CI_WORKFLOW && receipt.pullNumber !== pullNumber) return null;
+  return { run, receipt };
+}
+
 async function selectTrustedCheckRuns({
-  github, owner, repo, defaultBranch, serverUrl, pullNumber, headSha, checkRuns,
-  names = Object.keys(REVIEW_WORKFLOWS),
+  github, owner, repo, defaultBranch, serverUrl, pullNumber, pullCreatedAt, headSha, checkRuns,
+  names = Object.keys(REVIEW_WORKFLOWS), controllerRuns,
 }) {
-  const receipts = new Map();
-  const runs = new Map();
+  const producers = new Map();
   const selected = [];
   for (const name of names) {
     const workflow = REVIEW_WORKFLOWS[name];
-    if (!workflow) continue;
-    for (const check of checkRuns.filter((item) => item.name === name).sort((a, b) => b.id - a.id)) {
-      if (check.head_sha !== headSha || check.app?.slug !== "github-actions" ||
-          check.status !== "completed") continue;
-      const prefix = `${serverUrl}/${owner}/${repo}/actions/runs/`;
-      if (typeof check.details_url !== "string" || !check.details_url.startsWith(prefix)) continue;
-      const runId = Number(check.details_url.slice(prefix.length).match(/^([1-9]\d*)(?:\/jobs\/\d+)?\/?$/)?.[1]);
-      if (!Number.isSafeInteger(runId)) continue;
-      if (!runs.has(runId)) {
-        runs.set(runId, (await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId })).data);
-      }
-      const run = runs.get(runId);
-      if (run.event !== "workflow_dispatch" || run.head_branch !== defaultBranch ||
-          run.repository?.full_name?.toLowerCase() !== `${owner}/${repo}`.toLowerCase() ||
-          run.path !== `.github/workflows/${workflow}` ||
-          run.status !== "completed" ||
-          !await verifyControllerDispatch({ github, owner, repo, run, defaultBranch, pullNumber, headSha, workflow })) continue;
-      if (!receipts.has(run.id)) {
-        receipts.set(run.id, await loadRunReceipt({ github, owner, repo, run, headSha }));
-      }
-      const receipt = receipts.get(run.id);
-      const verdicts = receipt.checks.filter((verdict) => verdict.name === name);
-      if (verdicts.length !== 1 || verdicts[0].id !== check.id ||
-          verdicts[0].conclusion !== check.conclusion ||
-          (workflow !== PR_CI_WORKFLOW && receipt.pullNumber !== pullNumber)) continue;
-      // Select the newest authenticated verdict, including failure. Never
-      // search past a trusted failure for an older passing result.
-      selected.push({ ...check, factoryRunId: run.id, factoryRunConclusion: run.conclusion });
-      break;
+    const candidates = checkRuns.filter((check) => check.name === name && check.head_sha === headSha &&
+      check.app?.slug === "github-actions" && check.status === "completed");
+    if (!workflow || !candidates.length) continue;
+    if (!producers.has(workflow)) {
+      producers.set(workflow, await latestVerdict({
+        github, owner, repo, defaultBranch, workflow, pullNumber, pullCreatedAt, headSha,
+      }, controllerRuns?.get(workflow)));
     }
+    const producer = producers.get(workflow);
+    if (!producer) continue;
+    const { run, receipt } = producer;
+    const verdicts = receipt.checks.filter((verdict) => verdict.name === name);
+    if (verdicts.length !== 1) continue;
+    const check = candidates.find((item) => item.id === verdicts[0].id && item.conclusion === verdicts[0].conclusion);
+    if (!check || typeof check.details_url !== "string") continue;
+    const root = `${serverUrl}/${owner}/${repo}`;
+    const prefix = `${root}/actions/runs/${run.id}`;
+    if (check.details_url !== `${root}/runs/${check.id}` &&
+        !(check.details_url.startsWith(prefix) && /^(?:\/jobs?\/\d+)?\/?$/.test(check.details_url.slice(prefix.length)))) continue;
+    selected.push({ ...check, factoryRunId: run.id, factoryRunConclusion: run.conclusion });
   }
   return selected;
 }

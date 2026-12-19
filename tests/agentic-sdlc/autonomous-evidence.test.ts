@@ -38,6 +38,7 @@ function evidenceFixture() {
     actor: { login: "github-actions[bot]", type: "Bot" },
     triggering_actor: { login: "github-actions[bot]", type: "Bot" },
   };
+  const runs = [run];
   const controller = {
     id: 1, run_attempt: 1, event: "schedule", head_branch: "main", status: "completed",
     conclusion: "success", repository: { full_name: "o/r" }, path: ".github/workflows/agentic-pr-reconciler.yml",
@@ -53,6 +54,7 @@ function evidenceFixture() {
   };
   const github = {
     rest: { actions: {
+      listWorkflowRuns: jest.fn(async () => ({ data: { total_count: runs.length, workflow_runs: runs } })),
       getWorkflowRun: jest.fn(async (input: { run_id: number }) => ({ data: input.run_id === 1 ? controller : run })),
       listWorkflowRunArtifacts: "artifacts",
       downloadArtifact: jest.fn(async (input: { artifact_id: number }) => ({ data: archive(input.artifact_id === 21 ? dispatchReceipt : receipt) })),
@@ -63,14 +65,32 @@ function evidenceFixture() {
   };
   return {
     github, owner: "o", repo: "r", defaultBranch: "main", serverUrl: "https://github.com",
-    pullNumber: 8, headSha: sha, checkRuns: [check], requiredChecks: ["Security review"],
-    receipt, run, check, controller, dispatchReceipt,
+    pullNumber: 8, pullCreatedAt: "2026-10-22T00:00:00Z", headSha: sha, checkRuns: [check], requiredChecks: ["Security review"],
+    receipt, run, runs, check, controller, dispatchReceipt,
   };
 }
 
 describe("immutable trusted-run verdicts", () => {
   it("accepts only the exact successful check in the trusted run receipt", async () => {
     expect(await verifyTrustedReviewEvidence(evidenceFixture())).toEqual({ valid: true });
+  });
+
+  it("resolves a GitHub check permalink through the controller dispatch, not the check ID", async () => {
+    const fixture = evidenceFixture();
+    fixture.check.details_url = `https://github.com/o/r/runs/${fixture.check.id}`;
+    expect(await selectTrustedCheckRuns(fixture)).toMatchObject([{ id: 10, factoryRunId: 2 }]);
+    fixture.dispatchReceipt.dispatches = [];
+    expect(await selectTrustedCheckRuns(fixture)).toEqual([]);
+  });
+
+  it("does not revive a prior verdict if dispatch history is incomplete or a newer run is pending", async () => {
+    const fixture = evidenceFixture();
+    fixture.github.rest.actions.listWorkflowRuns.mockResolvedValueOnce({
+      data: { total_count: 2, workflow_runs: [fixture.run] },
+    });
+    await expect(verifyTrustedReviewEvidence(fixture)).rejects.toThrow("Incomplete controller dispatch history");
+    fixture.runs.push({ ...fixture.run, id: 3, status: "in_progress" });
+    expect(await verifyTrustedReviewEvidence(fixture)).toMatchObject({ valid: false });
   });
 
   it("rejects a forged success linking to a genuine run", async () => {
@@ -103,7 +123,8 @@ describe("immutable trusted-run verdicts", () => {
     });
     fixture.dispatchReceipt.dispatches.push(newerRecord);
     const newerRun = { ...fixture.run, id: 3, conclusion: "failure", display_title: newerRecord.correlation };
-    const newerCheck = { ...fixture.check, id: 11, conclusion: "failure", details_url: "https://github.com/o/r/actions/runs/3" };
+    fixture.runs.push(newerRun);
+    const newerCheck = { ...fixture.check, id: 11, conclusion: "failure", details_url: "https://github.com/o/r/runs/11" };
     const newerReceipt = { ...fixture.receipt, runId: 3, checks: [{ id: 11, name: "Security review", conclusion: "failure" }] };
     fixture.checkRuns.push(newerCheck);
     fixture.github.rest.actions.getWorkflowRun.mockImplementation(async ({ run_id }) => ({

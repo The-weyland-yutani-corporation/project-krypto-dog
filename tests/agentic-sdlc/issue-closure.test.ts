@@ -191,7 +191,7 @@ function controllerFixture() {
     node_id: AGENTIC_POLICY.copilotBotNodeId,
   };
   const pullRequest = {
-    ...target, state: "open", draft: false, mergeable_state: "clean", auto_merge: null,
+    ...target, state: "open", created_at: assignedAt, draft: false, mergeable_state: "clean", auto_merge: null,
     title: "[ai-dev] Improve contributor guide", body: `<!-- factory-claim:${nonce} -->\nRefs #9`,
     labels: [{ name: "agentic-automerge" }, { name: "risk:routine" }],
     base: { ref: "main", sha: "d".repeat(40), repo: { full_name: "o/r" } },
@@ -244,13 +244,13 @@ function controllerFixture() {
   ];
   const checks = ["Quality and evidence gates", "PostgreSQL migrations and execution", "Agentic code review"].map((name, index) => ({
     id: 20 + index, name, head_sha: sha, status: "completed", conclusion: "success",
-    app: { slug: "github-actions" }, details_url: `https://github.com/o/r/actions/runs/${index < 2 ? 2 : 3}`,
+    app: { slug: "github-actions" }, details_url: `https://github.com/o/r/runs/${20 + index}`,
   }));
   const receipts = [
     { schemaVersion: 1, runId: 1, runAttempt: 1, dispatches: records },
     ...[2, 3].map((runId) => ({
       schemaVersion: 1, runId, runAttempt: 1, pullNumber: 8, headSha: sha,
-      checks: checks.filter((check) => check.details_url.endsWith(`/${runId}`))
+      checks: (runId === 2 ? checks.slice(0, 2) : checks.slice(2))
         .map(({ id, name, conclusion }) => ({ id, name, conclusion })),
     })),
   ];
@@ -305,9 +305,10 @@ function controllerFixture() {
       checks: { listForRef: "checks" },
       actions: {
         getWorkflowRun: jest.fn(async (params: { run_id: number }) => ({ data: runs.find((run) => run.id === params.run_id) })),
-        listWorkflowRuns: jest.fn(async (params: { workflow_id: string }) => ({
-          data: { workflow_runs: runs.filter((run) => run.path === `.github/workflows/${params.workflow_id}`) },
-        })),
+        listWorkflowRuns: jest.fn(async (params: { workflow_id: string }) => {
+          const filtered = runs.filter((run) => run.path === `.github/workflows/${params.workflow_id}`);
+          return { data: { total_count: filtered.length, workflow_runs: filtered } };
+        }),
         listWorkflowRunArtifacts: "artifacts",
         downloadArtifact: jest.fn(async (params: { artifact_id: number }) => ({ data: archive(receipts[params.artifact_id - 101]) })),
         createWorkflowDispatch: jest.fn(async () => ({})),
