@@ -290,6 +290,7 @@ jobs:
   held-out:
     name: Trusted factory scenarios
     if: github.event_name == 'workflow_dispatch' && inputs.head_sha != ''
+    cache-mode: none
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -299,6 +300,10 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.head_sha }}
@@ -307,11 +312,6 @@ jobs:
           sparse-checkout: |
             .github/scripts
             .github/agentic-policy.json
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
       - name: Challenge proposed controllers with the trusted suite and routing corpus
         env:
           EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}

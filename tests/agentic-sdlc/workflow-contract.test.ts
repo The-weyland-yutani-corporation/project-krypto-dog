@@ -368,6 +368,8 @@ describe("agentic SDLC workflow contracts", () => {
     expect(Object.keys(wrapper.on)).toEqual(["workflow_dispatch"]);
     expect(wrapper.jobs.validate.uses).toBe("./.github/workflows/ci.yml");
     expect(wrapper.jobs.validate.with.head_sha).toBe("${{ inputs.head_sha }}");
+    expect(wrapper["cache-mode"]).toBe("read");
+    expect(shared.jobs["held-out"]["cache-mode"]).toBe("none");
     expect(shared.on).toHaveProperty("workflow_call");
     expect(shared.on).not.toHaveProperty("workflow_dispatch");
     expect(parse(devDeploy).on.workflow_run.workflows).toEqual([shared.name]);

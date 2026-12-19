@@ -1,5 +1,6 @@
 name: Agentic PR CI
 run-name: ${{ inputs.correlation_id }}
+cache-mode: read
 
 # Dispatching the release-triggering CI workflow on main would emit another
 # development workflow_run for the already deployed SHA, even if its gate skips.
