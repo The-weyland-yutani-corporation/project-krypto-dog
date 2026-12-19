@@ -1,6 +1,7 @@
 "use strict";
 
 const { inflateRawSync } = require("node:zlib");
+const { createHash } = require("node:crypto");
 
 // Read one explicitly named, bounded file without extracting archive paths.
 function readSingleFileArchive(data, name, maxSize = 65536) {
@@ -170,4 +171,35 @@ function readArchiveFiles(data, allowedPaths, options = {}) {
   return files;
 }
 
-module.exports = { readSingleFileArchive, readArchiveFiles, readReceiptArchive, loadRunArchive, loadRunReceipt };
+async function loadSafeOutputOutcomes({ github, owner, repo, run }) {
+  const { data } = await github.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: run.id, per_page: 100 });
+  if (!Array.isArray(data.artifacts) || data.artifacts.length !== data.total_count || data.total_count > 100) {
+    throw new Error("Incomplete safe-output inventory.");
+  }
+  const matches = data.artifacts.filter((item) => item.name === "safe-outputs-items");
+  const [artifact] = matches;
+  if (matches.length !== 1 || run.run_attempt !== 1 || artifact.expired !== false ||
+      !Number.isSafeInteger(artifact.id) || artifact.id <= 0 || !Number.isSafeInteger(artifact.size_in_bytes) ||
+      artifact.size_in_bytes < 1 || artifact.size_in_bytes > 262144 ||
+      artifact.workflow_run?.id !== run.id || artifact.workflow_run.repository_id !== run.repository.id ||
+      artifact.workflow_run.head_repository_id !== run.repository.id || artifact.workflow_run.head_sha !== run.head_sha) {
+    throw new Error("A unique bounded safe-output archive from this run is required.");
+  }
+  let bytes;
+  try {
+    const response = await github.rest.actions.downloadArtifact({ owner, repo, artifact_id: artifact.id, archive_format: "zip" });
+    bytes = Buffer.from(response.data);
+  } catch {
+    // Artifact URLs contain signed query strings.
+    throw new Error("Safe-output archive download failed.");
+  }
+  if (bytes.length !== artifact.size_in_bytes || `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== artifact.digest) {
+    throw new Error("Safe-output archive integrity check failed.");
+  }
+  const name = "safe-output-outcomes.jsonl";
+  const text = readArchiveFiles(bytes, [name], { maxFileSize: 65536 }).get(name);
+  if (!text?.trim()) throw new Error("Safe-output outcome evidence missing.");
+  return text.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+}
+
+module.exports = { readSingleFileArchive, readArchiveFiles, readReceiptArchive, loadRunArchive, loadRunReceipt, loadSafeOutputOutcomes };

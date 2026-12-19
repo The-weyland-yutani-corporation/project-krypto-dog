@@ -99,9 +99,11 @@ do not invent numbers.
   unavailable rather than zero.
 - **Issue and PR state** — throughput, actionable-opportunity WIP vs the policy
   cap (`issues.wipCap`), stale/blocked work, and PR review/check state.
-- **Autonomy funnel and invariants** — report queue/lifecycle counts,
-  assignment/repair/dev outcomes, duplicate/orphaned state, boundary
-  escalations, rollback, and human vetoes when present in the snapshot.
+- **Autonomy funnel and invariants** — use `delivery` for control mode, blocker,
+  scheduler observation, latest release attempts and the mission's stage counts,
+  sampled ages, last transition, quarantines, legacy backlog and signal dispositions.
+  Distinguish unknown data and truncated samples. Never count rehearsals, label
+  changes or successful scheduler ticks as verified production releases.
 - **Threshold breaches** — list every entry in `thresholds.breaches` with its
   `id` and `evidence`. If empty, state that no configured threshold is breached.
   Put breaches under a `> [!WARNING]` alert.

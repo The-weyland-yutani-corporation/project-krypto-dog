@@ -11,6 +11,7 @@
  *
  * Usage: tsx scripts/check-agent-instructions.ts
  */
+import { createRequire } from "node:module";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { REPO_ROOT } from "./agentic/frontmatter";
@@ -19,16 +20,11 @@ const CONTRACT = "tests/agentic-sdlc/agent-instructions.test.ts";
 const REMEDIATION = `npx jest ${CONTRACT}`;
 
 function main(): void {
-  const jestBin = path.join(
-    REPO_ROOT,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "jest.cmd" : "jest",
-  );
+  const jestBin = createRequire(path.join(REPO_ROOT, "package.json")).resolve("jest/bin/jest");
 
   const result = spawnSync(
-    jestBin,
-    ["--silent", "--runInBand", CONTRACT],
+    process.execPath,
+    [jestBin, "--silent", "--runInBand", CONTRACT],
     { cwd: REPO_ROOT, stdio: "inherit", env: process.env },
   );
 

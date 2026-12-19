@@ -3,9 +3,10 @@
 const { AGENTIC_POLICY } = require("./agentic-policy.cjs");
 const { loadRunReceipt } = require("./agentic-receipt.cjs");
 const { verifyControllerDispatch } = require("./agentic-dispatch.cjs");
+const PR_CI_WORKFLOW = "agentic-ci.yml";
 const REVIEW_WORKFLOWS = Object.freeze({
-  "Quality and evidence gates": "ci.yml",
-  "PostgreSQL migrations and execution": "ci.yml",
+  "Quality and evidence gates": PR_CI_WORKFLOW,
+  "PostgreSQL migrations and execution": PR_CI_WORKFLOW,
   [AGENTIC_POLICY.reviewCheckName]: "code-review.lock.yml",
   "QA verification": "qa-test-plan.lock.yml",
   [AGENTIC_POLICY.securityCheckName]: "security-review.lock.yml",
@@ -45,10 +46,10 @@ async function selectTrustedCheckRuns({
       const verdicts = receipt.checks.filter((verdict) => verdict.name === name);
       if (verdicts.length !== 1 || verdicts[0].id !== check.id ||
           verdicts[0].conclusion !== check.conclusion ||
-          (workflow !== "ci.yml" && receipt.pullNumber !== pullNumber)) continue;
+          (workflow !== PR_CI_WORKFLOW && receipt.pullNumber !== pullNumber)) continue;
       // Select the newest authenticated verdict, including failure. Never
       // search past a trusted failure for an older passing result.
-      selected.push({ ...check, factoryRunConclusion: run.conclusion });
+      selected.push({ ...check, factoryRunId: run.id, factoryRunConclusion: run.conclusion });
       break;
     }
   }
@@ -68,4 +69,4 @@ async function verifyTrustedReviewEvidence(input) {
   return { valid: true };
 }
 
-module.exports = { REVIEW_WORKFLOWS, selectTrustedCheckRuns, verifyTrustedReviewEvidence };
+module.exports = { PR_CI_WORKFLOW, REVIEW_WORKFLOWS, selectTrustedCheckRuns, verifyTrustedReviewEvidence };

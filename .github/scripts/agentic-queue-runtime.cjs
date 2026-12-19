@@ -22,6 +22,7 @@ const {
   LIFECYCLE_STATES,
   LIFECYCLE_STATE_VALUES,
   RISK_TIER_LABELS,
+  isNonShippingIssue,
   isKnownRiskTier,
   normalizeAllowedPathPatterns,
 } = require("./agentic-factory-policy.cjs");
@@ -35,6 +36,7 @@ const {
 const { AGENTIC_POLICY } = require("./agentic-policy.cjs");
 const { AUTONOMOUS_GOAL_LABEL, isAutonomousGoal, ensureAutonomousGoal } = require("./agentic-autonomy.cjs");
 const { createCreditAdmission } = require("./agentic-credit-admission.cjs");
+const delivery = require("./agentic-delivery.cjs");
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1394,6 +1396,11 @@ async function runFactoryQueueController({ github, context, core, config = {} })
   }
 
   if (autonomous && controlResult.mode === "active") {
+    if (config.accessVerified !== true) {
+      const reason = "assignment-access-unverified";
+      await autoPauseFactory({ github, owner, repo, core, controlIssueNumber: controlResult.controlIssue.number, reason });
+      return { ...result, autoPaused: true, autoPauseReason: reason };
+    }
     await ensureAutonomousGoal({ github, owner, repo });
   }
   const goalIssues = await listIssuesWithLabels(
@@ -1455,6 +1462,14 @@ async function runFactoryQueueController({ github, context, core, config = {} })
   );
   result.budgetRemaining = Math.max(0, goalResult.goal.dailyBudgetLimit - currentBudgetUsed);
 
+  if (autonomous && controlResult.mode === "active") {
+    result.deliveryHold = await delivery.pendingDelivery({ github, owner, repo });
+    if (result.deliveryHold) {
+      core.info(`Implementation waiting for verified delivery (${result.deliveryHold}); intake remains available.`);
+      return result;
+    }
+  }
+
   const queueConfig = {
     factoryMode: controlResult.mode,
     goalApproved: true,
@@ -1469,7 +1484,27 @@ async function runFactoryQueueController({ github, context, core, config = {} })
   };
 
   const candidates = [];
+  const pilot = autonomous && controlResult.mode === "active"
+    ? await delivery.readPilot({ github, owner, repo, core }) : null;
+  if (pilot && pilot.state !== "open") {
+    result.deliveryHold = pilot.reason || "pilot-reserved";
+    core.info(`Implementation restricted: ${result.deliveryHold}.`);
+    if (pilot.reason === "awaiting-full-canary" && currentInFlightCount === 0 && result.budgetRemaining > 0) {
+      try {
+        await delivery.requestActivationPilot({ github, owner, repo, core, pilot });
+      } catch {
+        const reason = "pilot-baseline-or-dispatch-unconfirmed";
+        await autoPauseFactory({ github, owner, repo, core, controlIssueNumber: controlResult.controlIssue.number, reason });
+        return { ...result, autoPaused: true, autoPauseReason: reason };
+      }
+    }
+    if (pilot.state === "held") return result;
+  }
   for (const issue of candidateIssues) {
+    if (isNonShippingIssue(issue) || (pilot && !delivery.admitsIssue(pilot, issue))) {
+      core.info(`Issue #${issue.number} excluded: delivery hold, non-shipping or quarantined.`);
+      continue;
+    }
     candidates.push(
       await buildCandidate({
         github,
@@ -1546,6 +1581,38 @@ async function runFactoryQueueController({ github, context, core, config = {} })
   if (!creditAdmission.allowed) {
     result.creditAdmission = creditAdmission;
     return result;
+  }
+  if (autonomous) {
+    const { data: fresh } = await github.rest.issues.get({ owner, repo, issue_number: selectedIssue.number });
+    const original = candidateIssues.find((item) => item.number === selectedIssue.number);
+    if (fresh.number !== selectedIssue.number || fresh.state !== "open" || fresh.updated_at !== original.updated_at ||
+        fresh.milestone?.number !== original.milestone?.number ||
+        JSON.stringify(normalizeLabels(fresh.labels).sort()) !== JSON.stringify(normalizeLabels(original.labels).sort()) ||
+        fresh.body !== original.body || fresh.assignees?.length !== 0) {
+      core.warning("Selected issue changed during admission; no claim was made.");
+      return result;
+    }
+    let admission;
+    try {
+      admission = await delivery.deliveryAdmission({ github, owner, repo, core, issue: fresh });
+    } catch {
+      admission = { allowed: false, reason: "delivery-evidence-unavailable", failed: true };
+    }
+    if (!admission.allowed) {
+      result.deliveryHold = admission.reason;
+      core.warning(`No claim made: ${admission.reason}.`);
+      if (admission.failed) {
+        await autoPauseFactory({ github, owner, repo, core,
+          controlIssueNumber: controlResult.controlIssue.number, reason: admission.reason });
+        result.autoPaused = true;
+        result.autoPauseReason = admission.reason;
+      }
+      return result;
+    }
+    if (await countInFlight(github, owner, repo) >= goalResult.goal.concurrencyLimit) {
+      core.info("Implementation capacity changed during admission; no claim was made.");
+      return result;
+    }
   }
   const runId =
     typeof config.runId === "string" && config.runId.trim() !== ""
@@ -1682,5 +1749,6 @@ module.exports = {
   countBudgetConsumption,
   resolveActiveGoal,
   parseCandidateSections,
+  buildCandidate,
   buildClaimCommentBody,
 };

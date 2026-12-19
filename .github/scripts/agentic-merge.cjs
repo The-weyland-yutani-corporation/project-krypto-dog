@@ -2,6 +2,7 @@
 
 const { resolveHumanAttestedFactoryMode } = require("./agentic-automerge-sweeper.cjs");
 const { assertNoClosingIssueReferences, getReviewState } = require("./agentic-pr-reconciler.cjs");
+const delivery = require("./agentic-delivery.cjs");
 
 async function readActiveMergeTarget({ github, owner, repo, pullRequest, core }) {
   if (await resolveHumanAttestedFactoryMode({ github, core, owner, repo }) !== "active") {
@@ -21,7 +22,7 @@ async function readActiveMergeTarget({ github, owner, repo, pullRequest, core })
   return current;
 }
 
-async function mergeVerifiedHead({ github, owner, repo, pullRequest, core, assignmentActorNodeId, serverUrl }) {
+async function mergeVerifiedHead({ github, evidenceClient = github, owner, repo, pullRequest, core, assignmentActorNodeId, serverUrl }) {
   let current = await readActiveMergeTarget({ github, owner, repo, pullRequest, core });
   if (!current) return;
   const authorization = await require("./agentic-pr-reconciler.cjs").verifyAutonomousMergeCandidate({
@@ -29,6 +30,13 @@ async function mergeVerifiedHead({ github, owner, repo, pullRequest, core, assig
   });
   if (!authorization.valid) {
     core.warning(`Exact-head merge stopped: ${authorization.reason}.`);
+    return;
+  }
+  const slot = await delivery.deliveryAdmission({
+    github: evidenceClient, owner, repo, core, issue: authorization.issue, claimedAt: authorization.claimedAt,
+  });
+  if (!slot.allowed) {
+    core.info(`Exact-head merge waiting for verified delivery: ${slot.reason}.`);
     return;
   }
   // Receipt/provenance reads can take time. Re-read the emergency switch and
@@ -51,6 +59,10 @@ async function mergeVerifiedHead({ github, owner, repo, pullRequest, core, assig
   }
   if (current.mergeable_state !== "clean") {
     core.info(`Exact-head merge waiting for GitHub protection/mergeability: ${current.mergeable_state}.`);
+    return;
+  }
+  if (current.base.sha !== slot.releaseSha) {
+    core.info("The verified main revision changed; waiting for fresh delivery evidence.");
     return;
   }
   await assertNoClosingIssueReferences({ github, owner, repo, pullRequest: current, core });

@@ -19,12 +19,12 @@ That standing goal drives discovery and engineering priorities; unrelated
 legacy goals do not become additional active missions. Source configuration
 does not clear the separate hosted emergency pause or prove activation.
 
-## Idea to main
+## From signal to scheduled paper delivery
 
 ```mermaid
 flowchart LR
   Policy["Standing repository mission"] --> Goal["Verified bot-owned goal"]
-  Signals["Ideas, CI incidents, repository evidence"] --> Intake["Bounded intake controller"]
+  Signals["Requests, CI and factory incidents, scheduler health"] --> Intake["Bounded intake controller"]
   Goal --> Intake
   Intake --> Triage["Automated triage and approach review"]
   Triage --> Plan["Leaf issues with scope and validation"]
@@ -38,7 +38,13 @@ flowchart LR
   Merge --> Main["main"]
   Main --> CI["Push-triggered CI"]
   CI --> Dev["Existing development/shadow delivery"]
-  Dev --> Signals
+  Dev --> Prod["Continuous paper rollout"]
+  Prod --> Scheduled["Actual scheduled execution and journal"]
+  Scheduled --> Done["Lifecycle closes the owned issue"]
+  Scheduled --> Monitor["Independent alerts and read-only scheduler health"]
+  Monitor --> Signals
+  Scheduled -.-> Rehearsal["Canary only: staged PM triage, no shipping"]
+  Rehearsal -.-> Intake
   Checks --> Repair["Bounded same-PR repair"]
   Repair --> PR
   Pause["Emergency pause"] -.-> Queue
@@ -51,15 +57,18 @@ human merge gate. Forked PRs are outside this unattended path.
 
 | Owner | Responsibility |
 | --- | --- |
-| Queue controller | Materializes the exact standing goal; validates scope/dependencies, budgets and claims; dispatches one implementation per pass. |
+| Queue controller | Checks assignment access and the prior release, validates scope/dependencies and budgets, and reserves one claim through delivery. |
 | Intake controller | Explicitly dispatches discovery, triage, approach review and planning, including bot-written transitions that GitHub does not replay as workflow events. |
 | Backlog promoter | Validates native parentage and complete issue fields before promotion. |
-| Lifecycle reconciler | Verifies assignment identity, one correlated PR, merge and development evidence; records durable transitions. |
+| Lifecycle reconciler | Verifies assignment outcomes and both native assignees, one PR, merge, dev and scheduled paper evidence. Records native failures for intake. |
 | PR reconciler | Verifies current-head CI/reviews against immutable receipts and prepares eligible merge targets. |
 | Isolated merge publisher | Rechecks emergency mode, head, enrollment, review veto and GitHub mergeability; refreshes behind branches or merges only the verified SHA. |
+| Scheduler observer | Rechecks the deployed images, alert, schedule generation and job inventory using the existing protected Azure identity. No Azure writes. |
+| MonitorOps | Reports control mode, mission stages and ages, legacy work, quarantines, signal dispositions and release attempts. Never promotes work from a report. |
 
-The publisher uses the existing `GH_AW_AGENT_TOKEN` only in its isolated,
-trusted step. It must be a repository-authorized non-`GITHUB_TOKEN` credential
+The dedicated `GH_AW_AGENT_TOKEN` is used by the isolated read-only access
+check, GH-AW assignment safe output and trusted merge publisher, never model
+steps. It must be a repository-authorized non-`GITHUB_TOKEN` credential
 so the resulting merge emits downstream push events. There is no fallback
 to silently suppress CI/deployment events. Credential validity and permissions
 must be established by actual hosted execution, not inferred from presence.
@@ -92,21 +101,43 @@ must be established by actual hosted execution, not inferred from presence.
 - The emergency control remains fail-closed. Scheduled jobs never clear a pause.
   Activation is human-attested once, or again after an emergency stop; ordinary
   issue/PR delivery does not require repeated human approval.
-- The full-cycle canary discovers the standing goal instead of using a stale
-  manually configured goal number. It still requires real development evidence;
-  successful local tests are not an end-to-end canary pass.
+- Use `Refs #<issue>` and the exact claim marker, not a closing keyword or
+  manual closing link. The lifecycle reconciler alone closes the delivered issue.
 - Legacy backlog is not silently adopted, reparented, or closed.
 
-## Deployment status
+## Restart and proof
 
-Development/shadow delivery remains the existing exact-release pipeline.
-Production deployment is still structurally manual and protected by GitHub
-Environments; the idea-to-main changes do not claim to make it unattended.
-Production automation needs its own validated release path and authorized
-platform configuration. Both environments are permanently paper-only. The
-approved POC design keeps deployment health, restore proof, actual scheduled
-execution and failure alerts, while separate telemetry-project commissioning,
-mailbox-delivery proof and irreversible retention locking are optional.
+1. **Stay paused while investigating.** Read the singleton control's latest
+   pause and the issue's native events. Check for an outstanding assignment,
+   session or PR. Never recycle a timed-out nonce. A green `noop` is not an
+   assignment; failed access must be repaired by the credential owner.
+2. **Reconcile production first.** Compare retained recovery and fence evidence
+   with actual Azure state. Unknown ownership is a stop, not permission to
+   retry. Follow [operations](../specs/operations.md) for protected recovery.
+   A verified, scheduled paper baseline for current `main` is required; the
+   factory cannot perform first activation. Never clear account stops.
+3. **Check readiness on protected `main`.** Run **Factory Scheduler Health**
+   and **Factory Queue Controller** with `preflight_only=true`. The latter
+   checks the configured assignment actor, repository access and latest
+   production receipt with fresh scheduler health without claiming work.
+   Inspect each result, not just a workflow badge. Keep the factory paused
+   until the external prerequisites and protections are verified.
+4. **Human resume.** Only an operator may apply the single active mode.
+   The queue reserves and requests **Agentic Factory Full E2E** once per
+   activation, when capacity and budget permit. It admits the new heartbeat,
+   not a stale canary or unrelated backlog. Never replay an uncertain request.
+   Follow the run summary from issue and claim through checked PR head, exact
+   merge, dev and continuous paper attempts, and observed scheduled execution.
+5. **Verify the return path.** The canary routes a tagged observation through
+   actual PM triage with writes staged. Replaying it must not create duplicate
+   work. The rehearsal closes as `not_planned`. A passing shipping leg alone
+   does not release the pilot hold. Inspect any blocker, keep the stop in
+   place and use a reviewed revert for a faulty controller change.
+
+Ordinary deliveries require no per-change human approval within the
+[standing governance contract](../specs/governance.md). A platform-required
+approval, a human veto or missing proof is never bypassed. Development and
+production remain permanently paper-only.
 
 See [`agentic-workflows-map.md`](./agentic-workflows-map.md) for the generated
 source/trigger inventory.

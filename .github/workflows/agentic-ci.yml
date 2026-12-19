@@ -1,0 +1,31 @@
+name: Agentic PR CI
+run-name: ${{ inputs.correlation_id }}
+
+# Dispatching the release-triggering CI workflow on main would emit another
+# development workflow_run for the already deployed SHA, even if its gate skips.
+on:
+  workflow_dispatch:
+    inputs:
+      head_sha:
+        description: Exact PR head to validate
+        type: string
+        required: true
+      correlation_id:
+        description: Reconciler dispatch receipt
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  validate:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'github-actions[bot]' &&
+      github.triggering_actor == github.actor
+    uses: ./.github/workflows/ci.yml
+    with:
+      head_sha: ${{ inputs.head_sha }}
+      correlation_id: ${{ inputs.correlation_id }}

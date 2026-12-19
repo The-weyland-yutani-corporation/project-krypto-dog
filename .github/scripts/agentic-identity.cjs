@@ -259,6 +259,33 @@ function isGitHubActionsBot(actor) {
   );
 }
 
+// A successful lookup of a public bot is not evidence that this credential
+// can assign it in this repository. Never surface client errors or headers.
+async function verifyAssignmentAccess({ github, owner, repo, assignmentActorNodeId }) {
+  const expected = normalizeConfiguredUserNodeId(assignmentActorNodeId);
+  let phase = "assignment-identity";
+  try {
+    const { data: user } = await github.rest.users.getAuthenticated();
+    if (!isConfiguredAssignmentActor(user, expected)) throw new Error();
+    phase = "repository-access";
+    const { data: repository } = await github.rest.repos.get({ owner, repo });
+    if (repository.full_name?.toLowerCase() !== `${owner}/${repo}`.toLowerCase() ||
+        repository.default_branch !== "main" || repository.archived !== false ||
+        repository.permissions?.push !== true || repository.allow_squash_merge !== true) throw new Error();
+    phase = "copilot-assignability";
+    const pinned = await resolveRepositoryCopilotIdentity({ github, owner, repo, verifyPinnedIdentity: true });
+    const available = await resolveRepositoryCopilotIdentity({ github, owner, repo });
+    if (available.nodeId !== pinned.nodeId || available.databaseId !== pinned.databaseId) throw new Error();
+    phase = "publisher-readback";
+    await github.rest.pulls.list({ owner, repo, state: "open", per_page: 1 });
+    const { data: worker } = await github.rest.actions.getWorkflow({ owner, repo, workflow_id: "implement-ticket.lock.yml" });
+    if (worker.path !== ".github/workflows/implement-ticket.lock.yml" || worker.state !== "active") throw new Error();
+  } catch (error) {
+    const status = Number.isInteger(error?.status) ? ` (HTTP ${error.status})` : "";
+    throw new Error(`Factory preflight failed: ${phase}${status}. Check the dedicated identity and repository access.`);
+  }
+}
+
 module.exports = {
   AgenticIdentityError,
   GITHUB_ACTIONS_BOT_LOGIN,
@@ -272,4 +299,5 @@ module.exports = {
   isResolvedCopilotActor,
   normalizeConfiguredUserNodeId,
   resolveRepositoryCopilotIdentity,
+  verifyAssignmentAccess,
 };

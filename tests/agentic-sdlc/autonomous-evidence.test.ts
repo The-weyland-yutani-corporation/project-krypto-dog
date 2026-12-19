@@ -10,6 +10,9 @@ const { selectTrustedCheckRuns, verifyTrustedReviewEvidence } = jest.requireActu
 const { mergeVerifiedHead } = jest.requireActual<{
   mergeVerifiedHead(input: Record<string, unknown>): Promise<void>;
 }>("../../.github/scripts/agentic-merge.cjs");
+const delivery = jest.requireActual<{
+  deliveryAdmission(input: object): Promise<{ allowed: boolean; releaseSha?: string; reason?: string }>;
+}>("../../.github/scripts/agentic-delivery.cjs");
 const reconciler = jest.requireActual<{
   verifyAutonomousMergeCandidate(input: Record<string, unknown>): Promise<{ valid: boolean; reason?: string }>;
 }>("../../.github/scripts/agentic-pr-reconciler.cjs");
@@ -153,8 +156,8 @@ describe("immutable trusted-run verdicts", () => {
     fixture.requiredChecks = ["Quality and evidence gates"];
     fixture.check.name = "Quality and evidence gates";
     fixture.receipt.checks[0].name = fixture.check.name;
-    fixture.run.path = ".github/workflows/ci.yml";
-    const record = createDispatchRecord({ pullNumber: 8, headSha: fixture.headSha, workflow: "ci.yml", runId: 1, runAttempt: 1 });
+    fixture.run.path = ".github/workflows/agentic-ci.yml";
+    const record = createDispatchRecord({ pullNumber: 8, headSha: fixture.headSha, workflow: "agentic-ci.yml", runId: 1, runAttempt: 1 });
     fixture.run.display_title = record.correlation;
     fixture.dispatchReceipt.dispatches = [record];
     expect(await verifyTrustedReviewEvidence(fixture)).toEqual({ valid: true });
@@ -254,7 +257,7 @@ describe("bounded artifact decoding", () => {
 function mergeFixture() {
   const pullRequest = {
     number: 8, node_id: "PR_test", state: "open", draft: false, labels: ["agentic-automerge"], mergeable_state: "clean",
-    base: { ref: "main" }, head: { sha: "a".repeat(40), repo: { full_name: "o/r" } },
+    base: { ref: "main", sha: "d".repeat(40) }, head: { sha: "a".repeat(40), repo: { full_name: "o/r" } },
   };
   const current = { ...pullRequest, head: { ...pullRequest.head } };
   const github = {
@@ -299,6 +302,16 @@ describe("exact-head atomic merge", () => {
 
   beforeEach(() => {
     jest.spyOn(reconciler, "verifyAutonomousMergeCandidate").mockResolvedValue({ valid: true });
+    jest.spyOn(delivery, "deliveryAdmission").mockResolvedValue({ allowed: true, releaseSha: "d".repeat(40) });
+  });
+  it("does not publish a second head during delivery or after main advances", async () => {
+    const h = mergeFixture();
+    jest.spyOn(delivery, "deliveryAdmission").mockResolvedValueOnce({ allowed: false, reason: "production-in-progress" });
+    await mergeVerifiedHead(h);
+    expect(h.github.rest.pulls.merge).not.toHaveBeenCalled();
+    h.current.base.sha = "e".repeat(40);
+    await mergeVerifiedHead(h);
+    expect(h.github.rest.pulls.merge).not.toHaveBeenCalled();
   });
   it("merges the verified SHA without leaving future auto-merge armed", async () => {
     const fixture = mergeFixture();

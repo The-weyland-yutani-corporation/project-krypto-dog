@@ -1,4 +1,5 @@
 name: Factory Queue Controller
+run-name: ${{ inputs.preflight_only && 'Read-only factory preflight' || 'Factory Queue Controller' }}
 
 # Deterministic queue-controller runtime for the safety-bounded autonomous
 # SDLC factory (specs/factory.md). This workflow never
@@ -9,7 +10,13 @@ name: Factory Queue Controller
 # Deliberately no `pull_request_target` and no code checkout from PR heads.
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      preflight_only:
+        description: Read assignment access and current release evidence without claiming or dispatching
+        required: false
+        type: boolean
+        default: false
   schedule:
     # Conservative cadence: every 15 minutes.
     - cron: "*/15 * * * *"
@@ -25,10 +32,66 @@ permissions:
   issues: write
   pull-requests: read
   actions: write
+  deployments: read
 
 jobs:
+  preflight:
+    name: Verify assignment and publisher access without writing
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+      deployments: read
+    outputs:
+      verified: ${{ steps.access.outputs.verified }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            .github/agentic-policy.json
+      - name: Check activation before scheduled preflight
+        id: control
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { resolveHumanAttestedFactoryMode } = require("./.github/scripts/agentic-automerge-sweeper.cjs");
+            core.setOutput("mode", await resolveHumanAttestedFactoryMode({ github, core, ...context.repo }));
+      - name: Check dedicated assignment identity
+        id: access
+        if: steps.control.outputs.mode == 'active' || github.event_name == 'workflow_dispatch'
+        uses: actions/github-script@v9
+        env:
+          FACTORY_ASSIGNMENT_ACTOR_NODE_ID: ${{ vars.FACTORY_ASSIGNMENT_ACTOR_NODE_ID }}
+        with:
+          github-token: ${{ secrets.GH_AW_AGENT_TOKEN }}
+          script: |
+            const credential = core.getInput("github-token", { trimWhitespace: false });
+            if (!credential || /\s/.test(credential)) {
+              throw new Error("Dedicated assignment credential missing or contains whitespace. Operator repair required.");
+            }
+            const { verifyAssignmentAccess } = require("./.github/scripts/agentic-identity.cjs");
+            await verifyAssignmentAccess({ github, ...context.repo, assignmentActorNodeId: process.env.FACTORY_ASSIGNMENT_ACTOR_NODE_ID });
+            core.setOutput("verified", "true");
+      - name: Check the production baseline without advancing work
+        if: ${{ !cancelled() && inputs.preflight_only }}
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { verifyReleaseBaseline } = require("./.github/scripts/agentic-delivery.cjs");
+            const baseline = await verifyReleaseBaseline({ github, ...context.repo });
+            if (!baseline.allowed) throw new Error(`Release is not ready: ${baseline.reason}.`);
+            core.info(`Verified deployed main and recent scheduled health at ${baseline.releaseSha}. No changes requested.`);
+
   run-queue-controller:
     name: Run factory queue controller
+    needs: preflight
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && !inputs.preflight_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -45,6 +108,8 @@ jobs:
 
       - name: Run deterministic queue controller
         uses: actions/github-script@v9
+        env:
+          ACCESS_VERIFIED: ${{ needs.preflight.result == 'success' && needs.preflight.outputs.verified == 'true' }}
         with:
           script: |
             const path = require("node:path");
@@ -56,7 +121,14 @@ jobs:
             const { AGENTIC_POLICY } = require(path.join(process.env.GITHUB_WORKSPACE, ".github/scripts/agentic-policy.cjs"));
             const queueResult = await runFactoryQueueController({
               github, context, core,
-              config: { autonomous: AGENTIC_POLICY.autonomy.enabled },
+              config: {
+                autonomous: AGENTIC_POLICY.autonomy.enabled,
+                accessVerified: process.env.ACCESS_VERIFIED === "true",
+              },
             });
+            if (queueResult.autoPaused || queueResult.blocked) {
+              core.setFailed(`Queue stopped: ${queueResult.autoPauseReason || queueResult.blockedReason}. Operator recovery required.`);
+              return;
+            }
             const { runFactoryIntake } = require(path.join(process.env.GITHUB_WORKSPACE, ".github/scripts/agentic-intake-controller.cjs"));
             await runFactoryIntake({ github, context, core, queueResult });

@@ -1,5 +1,8 @@
 ---
 description: Assigns one deterministically claimed factory issue to the Copilot coding agent.
+run-name: "factory-assignment:${{ inputs.claim_nonce }}"
+concurrency:
+  job-discriminator: ${{ github.run_id }}
 on:
   bots: ["github-actions[bot]"]
   workflow_dispatch:
@@ -25,8 +28,12 @@ tools:
     toolsets: [default]
 network: defaults
 safe-outputs:
+  threat-detection:
+    continue-on-error: false
   assign-to-agent:
     name: copilot
+    github-token: ${{ secrets.GH_AW_AGENT_TOKEN }}
+    required-labels: [agentic-factory, "factory:claimed"]
     custom-agent: project-krypto-dev
     custom-instructions: |
       This assignment is factory claim `${{ github.event.inputs.claim_nonce }}`
@@ -44,11 +51,6 @@ safe-outputs:
     max: 1
     target: ${{ github.event.inputs.issue }}
     base-branch: main
-  add-comment:
-    target: ${{ github.event.inputs.issue }}
-    required-labels: [agentic-factory, "factory:claimed"]
-    max: 1
-    hide-older-comments: true
   noop:
     report-as-issue: false
 max-ai-credits: 5000
@@ -57,8 +59,13 @@ timeout-minutes: 10
 pre-agent-steps:
   - name: Require attested factory activation before assignment
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+    env:
+      CLAIM_NONCE: ${{ inputs.claim_nonce }}
+      CLAIM_ISSUE: ${{ inputs.issue }}
     with:
       script: |
+        const { assertAssignmentTarget } = require("./.github/scripts/agentic-assignment.cjs");
+        await assertAssignmentTarget({ github, core, ...context.repo, env: process.env });
         const { resolveHumanAttestedFactoryMode } = require(
           require("node:path").join(process.env.GITHUB_WORKSPACE, ".github/scripts/agentic-automerge-sweeper.cjs"),
         );
@@ -105,6 +112,6 @@ when every claim invariant passes.
   The workflow's `safe-outputs.assign-to-agent` configuration already binds custom
   agent `project-krypto-dev` and base branch `main`; never pass `"project-krypto-dev"`
   as the `agent` argument.
-- Add one status comment containing the claim nonce and assignment result.
+- A request is not proof of assignment. Leave outcome reporting to the lifecycle reconciler.
 - Do not edit repository files in this workflow.
 - Do not create a pull request directly; the coding-agent session owns the PR.

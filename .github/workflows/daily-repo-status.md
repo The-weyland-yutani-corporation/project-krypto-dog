@@ -95,10 +95,12 @@ GitHub alerts (`> [!NOTE]`, `> [!WARNING]`). No emoji, no invented numbers.
 - **Failing workflows** — any workflow in `workflows[]` whose `usage.conclusions`
   include failures, or a `thresholds.breaches` entry. Zero-run workflows are not
   failures.
-- **Autonomy funnel and invariants** — include queue/lifecycle counts,
-  assignment/repair/dev outcomes, duplicate/orphaned state, stale leases,
-  boundary escalations, and paper-production delivery attempts when the snapshot exposes
-  them.
+- **Delivery** — lead with `delivery.mode`, `blocker`, `scheduler` and the latest
+ development, production and full-canary attempt (`delivery.latest`). Show
+ `delivery.mission` stage counts, sampled age, last transition, quarantines,
+ signal dispositions and legacy ready work separately. A ready label is not
+ eligibility. Do not count rehearsals or green scheduler ticks as deliveries.
+ Report missing or truncated evidence explicitly.
 
 ### 4. Embed the state-hash marker
 

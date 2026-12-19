@@ -95,6 +95,7 @@ interface ApiParams {
 }
 
 interface ReconcilerModule {
+  reconcileIssue(input: object): Promise<void>;
   planDeferredProductionRetry(input: unknown): { state: string; reason?: string; record?: Record<string, unknown> };
   reconcileFactoryLifecycle(input: {
     github: unknown;
@@ -1685,6 +1686,29 @@ describe("agentic lifecycle reconciler integration", () => {
     expect(labelsOf(harness.issues.get(5))).toEqual(["factory:claimed", "risk:routine"]);
     expect(harness.mocks.addLabels).not.toHaveBeenCalled();
     expect(harness.mocks.createComment).not.toHaveBeenCalled();
+  });
+
+  it("immediately blocks and pauses on a failed correlated worker without waiting out the lease", async () => {
+    const issue = issueFixture(457, "factory:claimed");
+    const h = createHarness({ issues: [issue], assignmentTimelineByIssue: { 457: [] } });
+    const actions = {
+      listWorkflowRuns: jest.fn(async () => ({ data: { total_count: 1, workflow_runs: [{
+        id: 101, run_attempt: 1, display_title: `factory-assignment:${NONCE_FOR(457)}`,
+        event: "workflow_dispatch", path: ".github/workflows/implement-ticket.lock.yml", head_branch: "main",
+        actor: ACTIONS_ACTOR, triggering_actor: ACTIONS_ACTOR, repository: { full_name: repository },
+        status: "completed", conclusion: "failure", created_at: ASSIGNED_AT,
+      }] } })),
+    };
+    await reconciler.reconcileIssue({
+      github: { ...h.github, rest: { ...h.github.rest, actions } }, owner, repo, repository, core: h.core, issue,
+      now: DEFAULT_NOW, autonomous: true, copilotIdentity: COPILOT_IDENTITY, assignmentActorNodeId: ASSIGNMENT_ACTOR.node_id,
+    });
+    expect(h.mocks.createComment).toHaveBeenCalledWith(expect.objectContaining({
+      issue_number: 457, body: expect.stringContaining("assignment-worker-failed:101"),
+    }));
+    expect(labelsOf(h.issues.get(457))).toContain("blocked");
+    expect(labelsOf(h.getControlIssue() ?? undefined)).toContain("factory-mode:paused");
+    expect(h.mocks.createWorkflowDispatch).not.toHaveBeenCalled();
   });
 
   it("leaves an unassigned claim unchanged when expiresAt is still in the future relative to an injected now", async () => {

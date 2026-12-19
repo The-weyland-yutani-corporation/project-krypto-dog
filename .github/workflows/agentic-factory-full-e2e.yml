@@ -16,6 +16,7 @@ concurrency:
 
 permissions:
   actions: write
+  checks: read
   contents: read
   deployments: read
   issues: write
@@ -25,6 +26,7 @@ permissions:
 jobs:
   full-cycle:
     name: Exercise issue through exact-SHA paper-production evidence
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
@@ -112,6 +114,11 @@ jobs:
             );
             if (await resolveFactoryMode({ github, core, owner, repo }) !== "active") {
               throw new Error("Canary requires the human-attested active factory.");
+            }
+            const { verifyReleaseBaseline } = require("./.github/scripts/agentic-delivery.cjs");
+            const baseline = await verifyReleaseBaseline({ github, owner, repo });
+            if (!baseline.allowed || baseline.releaseSha !== context.sha) {
+              throw new Error(`Canary requires verified current main: ${baseline.reason || "source changed"}.`);
             }
 
             const runUrl =
@@ -215,6 +222,7 @@ jobs:
             });
 
       - name: Wait for verified terminal paper-production state
+        id: delivery
         uses: actions/github-script@v9
         env:
           CANARY_ISSUE: ${{ steps.create.outputs.issue }}
@@ -280,6 +288,8 @@ jobs:
               }
               return {
                 pull,
+                files,
+                nonce: claim.claim.nonce,
                 fingerprint: JSON.stringify([
                   issue.number, issue.state, issue.state_reason, issue.body, labels, claim.claim,
                   pull.number, pull.title, pull.body, pull.state, pull.draft,
@@ -323,6 +333,10 @@ jobs:
               ) {
                 const provenance = await readCompletionProvenance(issue);
                 const { pull } = provenance;
+                const { verifyCanaryHandoff } = require(path.join(process.env.GITHUB_WORKSPACE, ".github/scripts/agentic-delivery.cjs"));
+                const checks = await verifyCanaryHandoff({
+                  github, owner, repo, pull, files: provenance.files, assignmentActorNodeId, serverUrl: process.env.GITHUB_SERVER_URL,
+                });
                 const { data: heartbeat } =
                   await github.rest.repos.getContent({
                     owner,
@@ -369,6 +383,14 @@ jobs:
                 core.info(
                   `Canary issue #${issueNumber} completed through exact-SHA development and scheduled paper-production evidence.`,
                 );
+                const { runId, runAttempt, release, evidence } = delivery.receipt;
+                await core.summary.addHeading("Verified shipping path").addRaw([
+                  `Issue #${issueNumber} / claim ${provenance.nonce} / PR #${pull.number}`,
+                  `Head ${pull.head.sha} / checks ${checks.join(", ")} / merge ${pull.merge_commit_sha}`,
+                  `Dev ${release.development.runId}:${release.development.runAttempt} / paper ${runId}:${runAttempt}`,
+                  `Observed scheduled execution ${evidence.scheduled.scheduledExecution.name} / factory:done`,
+                ].join("\n\n")).write();
+                core.setOutput("merge_sha", pull.merge_commit_sha);
                 return;
               }
               if (issue.state === "closed") {
@@ -383,3 +405,28 @@ jobs:
             throw new Error(
               `Timed out waiting for canary issue #${issueNumber} to complete.`,
             );
+
+      - name: Verify replay-safe feedback
+        uses: actions/github-script@v9
+        env:
+          RELEASE_SHA: ${{ steps.delivery.outputs.merge_sha }}
+        with:
+          script: |
+            const { verifyFeedbackCycle } = require("./.github/scripts/agentic-signals.cjs");
+            await verifyFeedbackCycle({
+              github, core, ...context.repo, repositoryId: context.payload.repository.id,
+              releaseSha: process.env.RELEASE_SHA,
+            });
+
+      - name: Retain the stop on an incomplete pilot
+        if: failure()
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { readPilot } = require("./.github/scripts/agentic-delivery.cjs");
+            const { pauseFactoryControl } = require("./.github/scripts/agentic-lifecycle-reconciler.cjs");
+            const input = { github, core, ...context.repo };
+            const pilot = await readPilot(input);
+            if (pilot.state === "pilot" && pilot.runId === context.runId) {
+              await pauseFactoryControl({ ...input, reason: `Full canary ${context.runId} did not prove both shipping and feedback.` });
+            }

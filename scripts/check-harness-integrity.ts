@@ -53,8 +53,8 @@ interface StepResult {
 function runScript(name: string, script: string, args: string[] = []): StepResult {
   process.stdout.write(`\n▶ ${name}\n`);
   const result = spawnSync(
-    "npx",
-    ["tsx", path.join("scripts", script), ...args],
+    process.execPath,
+    ["--import", "tsx", path.join("scripts", script), ...args],
     { cwd: REPO_ROOT, stdio: "inherit", env: process.env },
   );
   return { name, ok: result.status === 0 && !result.error };

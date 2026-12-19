@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parse } from "yaml";
 
 const root = path.resolve(__dirname, "../..");
 
@@ -359,6 +360,24 @@ describe("agentic SDLC workflow contracts", () => {
     expect(devDeploy).toContain('context: "Dev deployment evidence"');
     expect(devDeploy).toContain('environment: "development"');
     expect(devDeploy).toContain("production_environment: false");
+  });
+
+  it("isolates dispatched PR validation from the workflow that triggers Azure releases", () => {
+    const wrapper = parse(read(".github/workflows/agentic-ci.yml"));
+    const shared = parse(ci);
+    expect(Object.keys(wrapper.on)).toEqual(["workflow_dispatch"]);
+    expect(wrapper.jobs.validate.uses).toBe("./.github/workflows/ci.yml");
+    expect(wrapper.jobs.validate.with.head_sha).toBe("${{ inputs.head_sha }}");
+    expect(shared.on).toHaveProperty("workflow_call");
+    expect(shared.on).not.toHaveProperty("workflow_dispatch");
+    expect(parse(devDeploy).on.workflow_run.workflows).toEqual([shared.name]);
+    expect(wrapper.name).not.toEqual(shared.name);
+    const producer = shared.jobs["publish-dispatched-evidence"];
+    for (const job of ["held-out", "harness-integrity"]) {
+      expect(producer.needs).toContain(job);
+      expect(producer.steps[0].env.QUALITY_RESULT).toContain(`needs.${job}.result == 'success'`);
+      expect(shared.jobs[job].permissions).toEqual({ contents: "read" });
+    }
   });
 
   it("gates automatic disabled production releases on verified development and factory activation", () => {

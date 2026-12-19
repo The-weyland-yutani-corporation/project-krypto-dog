@@ -27,7 +27,16 @@ on:
   issues:
     types: [assigned, unassigned, labeled, unlabeled, closed, reopened]
   workflow_run:
-    workflows: ["Azure deploy dev", "Azure deploy prod"]
+    workflows:
+      - Assign Claimed Ticket
+      - Azure deploy dev
+      - Azure deploy prod
+      - Factory Scheduler Health
+      - Agentic Factory Full E2E
+      - Factory Queue Controller
+      - Factory Backlog Promoter
+      - Agentic PR Reconciler
+    branches: [main]
     types: [completed]
 
 concurrency:
@@ -51,6 +60,11 @@ permissions:
 jobs:
   reconcile:
     name: Reconcile factory issue/PR/paper-production lifecycle
+    if: >-
+      github.event_name != 'workflow_run' ||
+      contains(fromJSON('["Assign Claimed Ticket","Azure deploy dev","Azure deploy prod"]'), github.event.workflow_run.name) ||
+      (github.event.workflow_run.display_title != 'Read-only factory preflight' &&
+       contains(fromJSON('["failure","timed_out","startup_failure"]'), github.event.workflow_run.conclusion))
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -84,3 +98,14 @@ jobs:
               assignmentActorNodeId:
                 process.env.FACTORY_ASSIGNMENT_ACTOR_NODE_ID,
             });
+
+      - name: Retain actionable factory failures for mission intake
+        if: >-
+          !cancelled() && github.event_name == 'workflow_run' &&
+          contains(fromJSON('["failure","timed_out","startup_failure"]'), github.event.workflow_run.conclusion)
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { recordWorkflowFailure } = require("./.github/scripts/agentic-signals.cjs");
+            const { issue, created } = await recordWorkflowFailure({ github, context });
+            core.info(`Failure ${created ? "recorded" : "correlated"} on issue #${issue.number}.`);

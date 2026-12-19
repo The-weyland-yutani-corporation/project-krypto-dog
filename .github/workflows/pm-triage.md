@@ -1,6 +1,8 @@
 ---
 description: Product manager triage for new or labeled issues.
 run-name: "${{ inputs.correlation_id || 'PM Triage' }}"
+concurrency:
+  job-discriminator: ${{ github.run_id }}
 on:
   bots: ["github-actions[bot]"]
   workflow_dispatch:
@@ -13,8 +15,14 @@ on:
         description: Issue number to triage
         required: false
         type: string
+      rehearsal:
+        description: Stage only a non-shipping scheduled paper feedback result
+        required: false
+        type: boolean
+        default: false
   issues:
     types: [opened, reopened, labeled]
+if: github.event_name != 'issues' || (!contains(github.event.issue.labels.*.name, 'factory-control') && !contains(github.event.issue.labels.*.name, 'factory:goal') && !contains(github.event.issue.labels.*.name, 'report') && !contains(github.event.issue.body, 'gh-aw-threat-detected'))
 permissions:
   contents: read
   issues: read
@@ -27,7 +35,21 @@ tools:
     mode: gh-proxy
     toolsets: [default]
 network: defaults
+pre-agent-steps:
+  - name: Verify triage target and rehearsal isolation
+    uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+    env:
+      TARGET_ISSUE: ${{ github.event.issue.number || inputs.issue }}
+      REHEARSAL: ${{ inputs.rehearsal == true }}
+      CORRELATION: ${{ inputs.correlation_id }}
+    with:
+      script: |
+        const { assertTriageTarget } = require("./.github/scripts/agentic-signals.cjs");
+        await assertTriageTarget({ github, ...context.repo, env: process.env });
 safe-outputs:
+  staged: ${{ inputs.rehearsal == true }}
+  threat-detection:
+    continue-on-error: false
   add-comment:
     max: 1
     hide-older-comments: true
@@ -51,6 +73,11 @@ max-daily-ai-credits: 20000
 # PM Triage
 
 Refine the issue into an implementation-ready work item.
+
+For a controller-verified rehearsal (`${{ inputs.rehearsal }}` is true), classify
+the scheduled observation as a non-incident. Call `add_comment` exactly once
+with its source and the non-shipping disposition, then stop. Outputs are staged.
+Never create work, change labels, or suggest a deployment for a rehearsal.
 
 ## Task
 

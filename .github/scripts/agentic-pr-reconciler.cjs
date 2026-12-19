@@ -2,7 +2,7 @@
 
 const { AGENTIC_POLICY } = require("./agentic-policy.cjs");
 const { isAutonomousGoal } = require("./agentic-autonomy.cjs");
-const { selectTrustedCheckRuns, verifyTrustedReviewEvidence } = require("./agentic-review-evidence.cjs");
+const { PR_CI_WORKFLOW, selectTrustedCheckRuns, verifyTrustedReviewEvidence } = require("./agentic-review-evidence.cjs");
 const { createDispatchRecord, isControllerDispatchedRun } = require("./agentic-dispatch.cjs");
 const { createCreditAdmission } = require("./agentic-credit-admission.cjs");
 const {
@@ -17,6 +17,7 @@ const {
   areChangedFilesWithinAllowedPaths,
   compareRiskTiers,
   determineRiskTier,
+  isNonShippingIssue,
   isKnownRiskTier,
   maxRiskTier,
   normalizeAllowedPathPatterns,
@@ -24,6 +25,7 @@ const {
 } = require("./agentic-factory-policy.cjs");
 const {
   AgenticIdentityError,
+  isConfiguredAssignmentActor,
   isGitHubActionsBot,
   isResolvedCopilotActor,
   normalizeConfiguredUserNodeId,
@@ -234,6 +236,7 @@ async function verifyAgentImplementationProvenance({
         per_page: 100,
       }),
     ]);
+    if (isNonShippingIssue(issue) || (autonomous && issue.state !== "open")) return { valid: false };
     const lifecycleLabels = getLabels(issue);
     if (
       ![
@@ -365,6 +368,8 @@ async function verifyAgentImplementationProvenance({
       riskLabel: issueRiskLabels[0],
       allowedPaths: allowedPathResult.patterns,
       goalMaxRiskTier,
+      issue,
+      claimedAt: claim.claim.createdAt,
     };
   } catch (error) {
     core.warning(
@@ -843,7 +848,39 @@ async function verifyAutonomousMergeCandidate({
   if (evidence.valid) {
     await assertNoClosingIssueReferences({ github, owner, repo, pullRequest, core });
   }
-  return evidence;
+  return { ...evidence, issue: provenance.issue, claimedAt: provenance.claimedAt };
+}
+
+async function requestReviewForFinishedDraft({ github, core, owner, repo, pullRequest, assignmentActorNodeId }) {
+  const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
+    owner, repo, issue_number: pullRequest.number, per_page: 100,
+  });
+  const lastWork = timeline.findLast((event) => event.event?.startsWith("copilot_work_"));
+  const head = timeline.findLast((event) => event.event === "committed");
+  if (lastWork?.event !== "copilot_work_finished" ||
+      !isConfiguredAssignmentActor(lastWork.actor, assignmentActorNodeId) ||
+      timeline.some((event) => event.event === "convert_to_draft" || event.event === "converted_to_draft") ||
+      head?.sha !== pullRequest.head.sha || !(Date.parse(head.committer?.date) <= Date.parse(lastWork.created_at)) ||
+      timeline.indexOf(head) > timeline.indexOf(lastWork)) {
+    core.info(`PR #${pullRequest.number}: waiting for confirmed Copilot completion on the current draft head.`);
+    return;
+  }
+  const { data: current } = await github.rest.pulls.get({ owner, repo, pull_number: pullRequest.number });
+  if (current.node_id !== pullRequest.node_id || current.state !== "open" || !current.draft ||
+      current.base?.ref !== "main" || !isSameRepositoryPullRequest(current, `${owner}/${repo}`) ||
+      current.head.sha !== pullRequest.head.sha || current.body !== pullRequest.body || current.title !== pullRequest.title ||
+      !getLabels(current).has(AUTO_MERGE_LABEL) || hasSelfHealBlockingLabel(current)) return;
+  const { resolveHumanAttestedFactoryMode } = require("./agentic-automerge-sweeper.cjs");
+  if (await resolveHumanAttestedFactoryMode({ github, core, owner, repo }) !== "active") return;
+  const response = await github.graphql(
+    "mutation ReadyOwnedDraft($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id headRefOid isDraft } } }",
+    { id: current.node_id },
+  );
+  const ready = response?.markPullRequestReadyForReview?.pullRequest;
+  if (ready?.id !== current.node_id || ready.headRefOid !== current.head.sha || ready.isDraft !== false) {
+    throw new Error(`PR #${current.number}: draft handoff was not confirmed on the expected head.`);
+  }
+  core.info(`PR #${current.number}: ready for independent checks on the next reconciliation pass.`);
 }
 
 function hasPendingSpecialistReview({ requiredChecks, checkStates, ciFailed, autonomous }) {
@@ -1117,6 +1154,7 @@ async function reconcileAgenticPullRequests({
         getErrorStatus(error) === 403 ||
         getErrorStatus(error) === 404
       ) {
+        if (autonomous) throw new Error(`Cannot verify current review vetoes for PR #${pullNumber}.`);
         core.warning(
           `Could not read reviews for PR #${pullNumber}; keeping the merge policy fail-closed.`,
         );
@@ -1380,7 +1418,7 @@ async function reconcileAgenticPullRequests({
             filter: "all",
             per_page: 100,
           }),
-          listRuns("ci.yml", sha, number),
+          listRuns(PR_CI_WORKFLOW, sha, number),
           listRuns("code-review.lock.yml", sha, number),
           listRuns("qa-test-plan.lock.yml", sha, number),
           listRuns("security-review.lock.yml", sha, number),
@@ -1447,12 +1485,47 @@ async function reconcileAgenticPullRequests({
         continue;
       }
 
+      if (autonomous && pullRequest.draft && policy.sameRepository && policy.trustedAgent &&
+          policy.requiresVerifiedAgentProvenance && policy.implementationScopeValid && !policy.riskExceedsGoal &&
+          !policy.factoryModeBlocksAction && !policy.hasSelfHealBlockingLabel && !policy.hasCurrentHumanChangesRequested) {
+        await requestReviewForFinishedDraft({
+          github, core, owner, repo, pullRequest, assignmentActorNodeId: configuredAssignmentActorNodeId,
+        });
+        continue;
+      }
+
       const policyOperationsBlocked =
         !policy.sameRepository ||
         pullRequest.draft ||
         policy.factoryModeBlocksAction;
       if (policyOperationsBlocked) {
         continue;
+      }
+
+      if (autonomous && policy.trustedAgent) {
+        const producers = [
+          [ciRuns[0], AGENTIC_POLICY.requiredContexts.filter((name) => name !== REVIEW_CHECK_NAME)],
+          [reviewRuns[0], [REVIEW_CHECK_NAME]],
+          [qaRuns[0], [QA_CHECK_NAME]],
+          [securityRuns[0], [SECURITY_CHECK_NAME]],
+          [tradingSafetyRuns[0], [TRADING_SAFETY_CHECK_NAME]],
+        ];
+        const missing = producers.find(([run, names]) => run?.status === "completed" &&
+          (run.conclusion === "action_required" || names.some((name) => !checkRuns.some((check) =>
+            check.name === name && check.factoryRunId === run.id))));
+        if (missing) {
+          await pauseFactoryControl(factoryControlIssue,
+            `PR #${number}: controller dispatch ${missing[0].id} ended without complete authenticated checks or requires platform approval.`);
+          await addLabels(pullRequest, [BLOCKED_LABEL]);
+          continue;
+        }
+        const failed = [...AGENTIC_POLICY.requiredContexts, ...policy.requiredSpecialistChecks]
+          .some((name) => getCheckState(checkRuns, name) === "failure");
+        if (failed && (getRepairAttemptLimit(policy.riskTier) === 0 || getLabels(pullRequest).has(EXHAUSTED_LABEL))) {
+          await pauseFactoryControl(factoryControlIssue, `PR #${number} has a failed check but no permitted repair.`);
+          await addLabels(pullRequest, [BLOCKED_LABEL]);
+          continue;
+        }
       }
 
       let policyWriteFailed = false;
@@ -1557,7 +1630,7 @@ async function reconcileAgenticPullRequests({
         humanBoundaryLabelNeeded;
 
       if (ciShouldDispatch) {
-        await dispatchForPullRequest("ci.yml");
+        await dispatchForPullRequest(PR_CI_WORKFLOW);
       }
 
       if (reviewShouldDispatch) {

@@ -53,7 +53,8 @@ When assignment instructions contain a factory claim nonce:
 - Prefix the PR title with `[ai-dev] `.
 - Include the exact factory-claim marker and `Refs #<issue>` in the PR body.
 - Do not use `Fixes`, `Closes`, or another closing keyword; the factory closes
-  the issue only after dev deployment evidence passes.
+  the issue only after exact-merge development and scheduled paper-production
+  evidence passes. Leave the PR ready for review when the work is complete.
 - Repository control-plane files may be edited when explicitly included in
   the issue's allowed paths. They require current-head automated QA/security
   review, not per-change human approval. Do not mutate external permissions,

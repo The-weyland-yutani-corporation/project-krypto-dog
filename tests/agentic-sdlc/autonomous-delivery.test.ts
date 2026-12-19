@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { archive } from "./receipt-archive-fixture";
+import { productionPromotionFixture } from "../deployment/azure/production-promotion-fixture";
 import { creditFixture } from "./credit-admission-fixture";
 
 const { AGENTIC_POLICY } = jest.requireActual<{
@@ -38,7 +41,17 @@ const lifecycle = jest.requireActual<{
 }>("../../.github/scripts/agentic-lifecycle-reconciler.cjs");
 const identity = jest.requireActual<{
   resolveRepositoryCopilotIdentity(input: Record<string, unknown>): Promise<{ nodeId: string; databaseId: number }>;
+  verifyAssignmentAccess(input: Record<string, unknown>): Promise<void>;
 }>("../../.github/scripts/agentic-identity.cjs");
+const assignment = jest.requireActual<{
+  inspectAssignmentRun(input: object): Promise<{ state: string; reason?: string }>;
+  assertAssignmentTarget(input: object): Promise<void>;
+}>("../../.github/scripts/agentic-assignment.cjs");
+const delivery = jest.requireActual<{
+  deliveryAdmission(input: object): Promise<{ allowed: boolean; reason?: string }>;
+  readPilot(input: object): Promise<object>;
+  requestActivationPilot(input: object): Promise<void>;
+}>("../../.github/scripts/agentic-delivery.cjs");
 const promoter = jest.requireActual<{
   runBacklogPromoter(input: Record<string, unknown>): Promise<{ mode: string }>;
 }>("../../.github/scripts/agentic-backlog-promoter-runtime.cjs");
@@ -61,6 +74,30 @@ describe("operator-owned emergency pause", () => {
 });
 
 describe("canonical Copilot identity", () => {
+  it("checks repository assignability separately from the pinned actor and redacts failed access", async () => {
+    const actor = { type: "Bot", login: "copilot-swe-agent", node_id: AGENTIC_POLICY.copilotBotNodeId, id: AGENTIC_POLICY.copilotBotDatabaseId };
+    const github = {
+      rest: {
+        users: { getAuthenticated: jest.fn().mockResolvedValue({ data: { type: "User", node_id: "U_1" } }) },
+        repos: { get: async () => ({ data: {
+          full_name: "o/r", permissions: { push: true }, archived: false, default_branch: "main", allow_squash_merge: true,
+        } }) },
+        actions: { getWorkflow: async () => ({ data: { path: ".github/workflows/implement-ticket.lock.yml", state: "active" } }) },
+        pulls: { list: jest.fn() },
+      },
+      request: async () => ({ data: actor }),
+      graphql: jest.fn().mockResolvedValue({ repository: { suggestedActors: { nodes: [actor], pageInfo: { hasNextPage: false } } } }),
+    };
+    const input = { github, owner: "o", repo: "r", assignmentActorNodeId: "U_1" };
+    await identity.verifyAssignmentAccess(input);
+    expect(github.rest.pulls.list).toHaveBeenCalledTimes(1);
+    github.graphql.mockResolvedValueOnce({ repository: { suggestedActors: { nodes: [], pageInfo: { hasNextPage: false } } } });
+    await expect(identity.verifyAssignmentAccess(input)).rejects.toThrow("copilot-assignability");
+    github.rest.users.getAuthenticated.mockRejectedValueOnce(new Error("invalid authorization header with private detail"));
+    await expect(identity.verifyAssignmentAccess(input)).rejects.toThrow(/^Factory preflight failed: assignment-identity\. Check the dedicated identity and repository access\.$/);
+    await expect(identity.verifyAssignmentAccess({ ...input, assignmentActorNodeId: "U_other" })).rejects.toThrow("assignment-identity");
+  });
+
   it("verifies stable Bot IDs independently of suggested-actor visibility and display login", async () => {
     const request = jest.fn(async () => ({ data: {
       type: "Bot", login: "Copilot",
@@ -94,6 +131,198 @@ function goal() {
     milestone: { title: AGENTIC_POLICY.autonomy.milestone, number: 3 },
   };
 }
+
+describe("native assignment output", () => {
+  const bot = { login: "github-actions[bot]", type: "Bot" };
+  const claim = { nonce: "200:1:457", createdAt: "2026-12-08T02:51:07.000Z", expiresAt: "2026-12-08T04:49:58.000Z" };
+  const run = {
+    display_title: `factory-assignment:${claim.nonce}`, path: ".github/workflows/implement-ticket.lock.yml",
+    id: 101, run_attempt: 1, repository: { id: 4, full_name: "o/r" }, head_sha: "a".repeat(40),
+    actor: bot, triggering_actor: bot, head_branch: "main", created_at: "2026-12-08T02:51:09Z",
+    event: "workflow_dispatch", status: "completed", conclusion: "success",
+  };
+
+  it("re-checks native parent, unexpired claim and current issue data before assignment", async () => {
+    const issue = {
+      number: 457, user: bot, state: "open", milestone: goal().milestone, assignees: [],
+      labels: ["agentic-factory", "factory:claimed", "risk:routine"],
+      body: ["Approved parent goal\n\n#7", "Risk tier\n\nrisk:routine", "Allowed paths\n\ndocs/e2e/factory-full-heartbeat.md",
+        "Dependencies\n\nNone", "Acceptance criteria\n\nHeartbeat updated", "Validation plan\n\nRead exact SHA",
+        "Rollback or safe reversal\n\nRevert", "Scope and non-goals\n\nHeartbeat only"].map((field) => `### ${field}`).join("\n\n"),
+    };
+    const payload = { nonce: claim.nonce, owner: "queue-controller:200:1", issueNumber: issue.number, expiresAt: claim.expiresAt };
+    const github = {
+      rest: {
+        issues: { get: async () => ({ data: issue }), listForRepo: "goals", listComments: "comments" },
+        search: { issuesAndPullRequests: async () => ({ data: { items: [] } }) },
+      },
+      paginate: async (method: string) => method === "goals" ? [goal()] : [
+        { id: 1, body: `<!-- factory-claim:v1 ${JSON.stringify(payload)} -->`, created_at: claim.createdAt, user: bot },
+      ],
+      request: jest.fn(async (route: string) => ({ data: route.endsWith("/parent") ? { number: 7 } : [] })),
+    };
+    const env = {
+      GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_ACTOR: bot.login,
+      GITHUB_TRIGGERING_ACTOR: bot.login, GITHUB_RUN_ATTEMPT: "1", CLAIM_NONCE: claim.nonce, CLAIM_ISSUE: "457",
+    };
+    const check = () => assignment.assertAssignmentTarget({ github, env, owner: "o", repo: "r", core: { warning: jest.fn() } });
+    jest.useFakeTimers({ now: new Date(run.created_at) });
+    try {
+      await expect(check()).resolves.toBeUndefined();
+      github.request.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: { number: 8 } });
+      await expect(check()).rejects.toThrow("readiness");
+      issue.labels.push("blocked");
+      await expect(check()).rejects.toThrow("readiness");
+      issue.labels.pop();
+      jest.setSystemTime(new Date(claim.expiresAt));
+      await expect(check()).rejects.toThrow("readiness");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  function worker(type: string, change = {}) {
+    const bytes = archive({ type, status: "success", staged: false }, "safe-output-outcomes.jsonl");
+    const artifact = {
+      id: 13, name: "safe-outputs-items", expired: false, size_in_bytes: bytes.length,
+      digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+      workflow_run: { id: 101, repository_id: 4, head_repository_id: 4, head_sha: run.head_sha },
+    };
+    const actions = {
+      listWorkflowRuns: async () => ({ data: { workflow_runs: [{ ...run, ...change }], total_count: 1 } }),
+      listWorkflowRunArtifacts: async () => ({ data: { artifacts: [artifact], total_count: 1 } }),
+      downloadArtifact: jest.fn(async () => ({ data: bytes })),
+    };
+    return { artifact, actions, inspect: () => assignment.inspectAssignmentRun({
+      github: { rest: { actions } }, owner: "o", repo: "r", claim,
+    }) };
+  }
+
+  it("distinguishes a green no-op, failed worker, pending run and real request without certifying assignment", async () => {
+    await expect(worker("noop").inspect()).resolves.toEqual({ state: "invalid", reason: "assignment-noop:101" });
+    await expect(worker("assign_to_agent", { conclusion: "failure" }).inspect()).resolves.toMatchObject({ reason: "assignment-worker-failed:101" });
+    await expect(worker("assign_to_agent", { status: "in_progress" }).inspect()).resolves.toEqual({ state: "pending" });
+    await expect(worker("assign_to_agent").inspect()).resolves.toEqual({ state: "requested", runId: 101 });
+  });
+
+  it("rejects reruns, untrusted dispatch identity, and corrupted outcome archives", async () => {
+    for (const change of [{ run_attempt: 2 }, { triggering_actor: { type: "User" } }, { created_at: claim.expiresAt }]) {
+      const h = worker("assign_to_agent", change);
+      await expect(h.inspect()).resolves.toMatchObject({ reason: "assignment-dispatch-conflict" });
+      expect(h.actions.downloadArtifact).not.toHaveBeenCalled();
+    }
+    const h = worker("assign_to_agent");
+    h.artifact.digest = "sha256:invalid";
+    await expect(h.inspect()).rejects.toThrow("integrity");
+  });
+});
+
+describe("delivery admission", () => {
+  beforeEach(() => jest.useFakeTimers({ now: new Date("2026-10-22T01:10:00Z") }));
+  afterEach(() => jest.useRealTimers());
+
+  function slot() {
+    const f = productionPromotionFixture();
+    const pilot = {
+      id: 600, run_attempt: 1, path: ".github/workflows/agentic-factory-full-e2e.yml", repository: f.run.repository,
+      created_at: f.time(20), event: "workflow_dispatch", head_branch: "main", status: "completed", conclusion: "success",
+    };
+    const timeline = [{ id: 22, event: "labeled", label: { name: "factory-mode:active" }, actor: { type: "User" }, created_at: f.time(15) }];
+    const list = f.github.rest.actions.listWorkflowRuns.getMockImplementation();
+    if (!list) throw new Error("Missing fixture");
+    const observer = { ...f.run, id: 701, path: ".github/workflows/factory-scheduler-health.yml", created_at: new Date().toISOString() };
+    f.github.rest.actions.listWorkflowRuns.mockImplementation(async (params) => {
+      if (params.workflow_id === "agentic-factory-full-e2e.yml") return { data: { workflow_runs: [pilot] } };
+      if (params.workflow_id === "factory-scheduler-health.yml") return { data: { workflow_runs: [observer] } };
+      return list(params);
+    });
+    const download = f.github.rest.actions.downloadArtifact.getMockImplementation();
+    if (!download) throw new Error("Missing archive fixture");
+    f.github.rest.actions.downloadArtifact.mockImplementation(async (params) => params.artifact_id === 702
+      ? { data: archive({
+        state: "healthy", observerRunId: 701, observerAttempt: observer.run_attempt, releaseSha: f.sha,
+        productionRunId: f.run.id, productionAttempt: f.run.run_attempt, generation: f.evidence.scheduleGeneration,
+        observedAt: observer.created_at,
+      }) } : download(params));
+    const state = { label: "", head: f.sha };
+    const comments: object[] = [];
+    const dispatch = jest.fn(async () => ({}));
+    const github = {
+      rest: {
+        ...f.github.rest,
+        actions: { ...f.github.rest.actions, createWorkflowDispatch: dispatch },
+        issues: {
+          listForRepo: "issues", listEventsForTimeline: "timeline", listComments: "comments",
+          createComment: async (params: { body: string }) => {
+            const data = { ...params, user: { type: "Bot", login: "github-actions[bot]" } };
+            comments.push(data);
+            return { data };
+          },
+        },
+        repos: { ...f.github.rest.repos, get: async () => ({ data: f.run.repository }) },
+        git: { getRef: async () => ({ data: { object: { sha: state.head } } }) },
+      },
+      paginate: async (method: unknown, args: Record<string, unknown>) => {
+        if (method === "issues") return args.labels === "factory-control" ? [{ number: 1, labels: ["factory-mode:active"] }]
+          : args.labels === state.label ? [{ number: 5 }] : [];
+        if (method === "timeline") return timeline;
+        if (method === "comments") return comments;
+        if (args.run_id === pilot.id) return [{ conclusion: "success", steps: [{ name: "Verify replay-safe feedback", conclusion: "success" }] }];
+        if (args.run_id === observer.id) return [{ id: 702, expired: false, name: `scheduler-health-${observer.run_attempt}` }];
+        return f.github.paginate(method, args);
+      },
+    };
+    const context = { github, core: { info: jest.fn(), warning: jest.fn() }, owner: "owner", repo: "project" };
+    return { f, pilot, timeline, state, dispatch, context,
+      admit: (issue?: object) => delivery.deliveryAdmission({ ...context, issue }) };
+  }
+
+  it("reserves once per human activation and never repeats an uncertain canary dispatch", async () => {
+    const h = slot();
+    h.timeline[0].created_at = h.f.time(21);
+    const request = async () => delivery.requestActivationPilot({ ...h.context, pilot: await delivery.readPilot(h.context) });
+    h.dispatch.mockRejectedValueOnce(new Error("acceptance unknown"));
+    await expect(request()).rejects.toThrow("acceptance unknown");
+    await request();
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ workflow_id: "agentic-factory-full-e2e.yml", ref: "main" }));
+    h.timeline[0].actor.type = "Bot";
+    await expect(request()).rejects.toThrow("human activation");
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits through both post-merge states and requires exact main production even when labels lag", async () => {
+    const h = slot();
+    for (const label of ["factory:merged", "factory:deployed-dev"]) {
+      h.state.label = label;
+      await expect(h.admit()).resolves.toEqual({ allowed: false, reason: label });
+    }
+    h.state.label = "";
+    h.f.run.status = "in_progress";
+    await expect(h.admit()).resolves.toMatchObject({ allowed: false, reason: "production-in-progress" });
+    h.f.run.status = "completed";
+    await expect(h.admit()).resolves.toEqual({ allowed: true, releaseSha: h.f.sha });
+    h.state.head = "c".repeat(40);
+    await expect(h.admit()).rejects.toThrow("Unrelated source");
+  });
+
+  it("reserves the first slot after each activation for only the current owned heartbeat", async () => {
+    const h = slot();
+    h.timeline[0].created_at = h.f.time(21);
+    await expect(h.admit()).resolves.toMatchObject({ allowed: false, reason: "awaiting-full-canary" });
+    h.pilot.created_at = h.f.time(22);
+    h.pilot.status = "in_progress";
+    const issue = {
+      title: "[factory-canary] Full autonomous cycle 600", user: { type: "Bot", login: "github-actions[bot]" },
+      body: "### Allowed paths\n\ndocs/e2e/factory-full-heartbeat.md",
+    };
+    await expect(h.admit()).resolves.toMatchObject({ allowed: false });
+    await expect(h.admit({ ...issue, body: `${issue.body}\nsrc/**` })).resolves.toMatchObject({ allowed: false });
+    await expect(h.admit(issue)).resolves.toMatchObject({ allowed: true });
+    h.pilot.status = "completed";
+    h.pilot.conclusion = "failure";
+    await expect(h.admit()).resolves.toMatchObject({ allowed: false });
+  });
+});
 
 describe("standing repository mission", () => {
   it("has one $200 ETH/USDC paper hypothesis, not a promise to earn $50 daily", () => {
@@ -167,6 +396,30 @@ function intakeFixture(owned: object[] = [], history: object[] = [], workflow = 
 }
 
 describe("durable intake handoffs", () => {
+  it("triages incidents during the delivery hold but does not plan, discover or process warnings", async () => {
+    const h = intakeFixture([
+      { number: 1, state: "open", labels: ["ready-for-planning"] },
+      { number: 2, state: "open", labels: ["needs-triage"], body: "<!-- gh-aw-threat-detected -->" },
+      { number: 3, state: "open", labels: ["needs-triage"] },
+      { number: 4, state: "open", labels: ["needs-triage"], body: "<!-- factory-signal:v1 azure-deploy-prod-failure -->" },
+    ], [], "pm-triage.lock.yml");
+    Object.assign(h.queueResult, { deliveryHold: "factory:deployed-dev", budgetRemaining: 0 });
+    await intake.runFactoryIntake(h);
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      workflow_id: "pm-triage.lock.yml", inputs: expect.objectContaining({ issue: "4" }),
+    }));
+  });
+
+  it("quarantines reports and detection warnings even when they carry actionable labels", async () => {
+    const h = intakeFixture([
+      { number: 1, state: "open", labels: ["report", "ready-for-planning"] },
+      { number: 2, state: "open", labels: ["needs-rubber-duck"], body: "> <!-- gh-aw-threat-detected -->" },
+    ]);
+    await intake.runFactoryIntake(h);
+    expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ workflow_id: "opportunity-discovery.lock.yml" }));
+  });
+
   it("dispatches discovery despite unrelated legacy backlog", async () => {
     const fixture = intakeFixture();
     await intake.runFactoryIntake(fixture);

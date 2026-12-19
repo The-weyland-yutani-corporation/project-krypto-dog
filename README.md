@@ -367,10 +367,10 @@ disagreed about whether GitHub environment required reviewers were enforceable.
 Their current enforcement has not been independently verified for this package.
 An authorized owner must inspect environment protections and record dated
 evidence before deployment; unknown enforcement is a blocker, not permission to
-bypass approval. No production promotion workflow is authorized here.
-Production deployment, secrets/accounts, architecture acceptance, and live
-enablement remain human-only; production must remain disabled/manual under
-the existing [governance rules](./specs/governance.md).
+bypass approval. This local demo does not authorize a rollout. The
+[factory restart procedure](./docs/agentic-software-factory.md#restart-and-proof)
+separates human commissioning, protected recovery and emergency resume from
+verified continuous paper delivery under the [governance rules](./specs/governance.md).
 
 ## Local testing
 
