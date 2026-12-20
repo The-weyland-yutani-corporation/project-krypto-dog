@@ -9,7 +9,9 @@
 - A separate trusted job tests the dedicated assignment identity, pinned bot,
   repository capability and publisher read access before claims. A successful
   read is not proof of write access. `preflight_only` additionally checks the
-  current release baseline and does not run the mutating queue job.
+  current release baseline. Relevant pushes to protected `main` check access;
+  a successful current-main scheduler observation triggers the full preflight.
+  Neither event, nor a preflight-only dispatch, can run the mutating queue job.
 - Admission is serialized through delivery, not just PR creation. New claims
   and competing publications wait for lifecycle delivery states to clear and
   for native paper evidence and a recent scheduler observation for current
@@ -49,6 +51,12 @@
   Unrelated labels use run-specific groups so they cannot cancel a requested
   specialist review, or each other, before the skipped jobs are recorded.
   A cancelled run with no job inventory is still not proof of zero usage.
+- On a new head of an unblocked, non-draft, same-repository maintenance PR,
+  existing QA and security requirements trigger fresh reviews without label
+  churn. QA waits for the native PR CI attempt and required jobs for that base
+  and head. These reviews validate rendered GitHub context before model execution
+  and keep strict detection before publication. Never reuse a flagged output.
+  Maintenance checks do not replace controller dispatch receipts for enrolled PRs.
 - PR reviewers establish the exact base/head revisions and inspect their
   committed merge-base-to-head diff. Restored trusted instructions, synthetic
   merge checkouts, and physical file modes are not evidence of PR changes.

@@ -87,8 +87,12 @@ must be established by actual hosted execution, not inferred from presence.
   autonomous review authority.
 - Reviewers materialize the exact dispatched head before inspecting code.
   Per-target concurrency prevents unrelated PR validations cancelling one another.
-  QA starts only after authenticated CI receipts come from a completed successful
-  CI run, not merely when a same-name PR check turns green.
+  Factory QA requires authenticated receipts from a completed successful
+  CI run, not merely a same-name PR check. For non-enrolled maintenance PRs
+  targeting the default branch, pushing a new head refreshes requested
+  `needs-qa` and `security-review` reviews. QA first waits for the matching
+  PR CI attempt and required jobs. Do not toggle labels or reuse a flagged
+  result. A detector stop leaves the corresponding verdict missing.
 - Evidence selection ignores later unauthenticated same-name checks, but a
   newer authenticated failing verdict always blocks; older success is not revived.
 - Autonomous publication requires verified factory ownership and repeats
@@ -121,12 +125,17 @@ must be established by actual hosted execution, not inferred from presence.
    and a fresh scheduled execution before treating it as recovered.
    A verified, scheduled paper baseline for current `main` is required; the
    factory cannot perform first activation. Never clear account stops.
-3. **Check readiness on protected `main`.** Run **Factory Scheduler Health**
-   and **Factory Queue Controller** with `preflight_only=true`. The latter
-   checks the configured assignment actor, repository access and latest
-   production receipt with fresh scheduler health without claiming work.
-   Inspect each result, not just a workflow badge. Keep the factory paused
-   until the external prerequisites and protections are verified.
+3. **Check readiness on protected `main`.** Changes to the assignment worker,
+   access check, queue workflow or policy trigger **Read-only assignment
+   preflight**. This does not establish release readiness. After a protected
+   production rollout, **Factory Scheduler Health** observes the paper schedule.
+   Its successful current-main observation automatically starts **Read-only
+   factory preflight**, checking assignment access, the latest production
+   receipt and fresh scheduler health. Neither path can claim work or resume
+   the factory. If an observation is missing or stale, run **Factory Scheduler
+   Health** on `main`; **Factory Queue Controller** with `preflight_only=true`
+   can also recheck readiness without advancing work. Require a passing full
+   preflight for the current SHA before human activation.
 4. **Human resume.** Only an operator may apply the single active mode.
    The queue reserves and requests **Agentic Factory Full E2E** once per
    activation, when capacity and budget permit. It admits the new heartbeat,
