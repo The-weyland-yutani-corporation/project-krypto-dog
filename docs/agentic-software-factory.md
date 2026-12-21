@@ -93,6 +93,11 @@ must be established by actual hosted execution, not inferred from presence.
   `needs-qa` and `security-review` reviews. QA first waits for the matching
   PR CI attempt and required jobs. Do not toggle labels or reuse a flagged
   result. A detector stop leaves the corresponding verdict missing.
+- If detection flags the actor conditional, inspect **Verify review input
+  provenance** in the detection job. It compares the original activation to
+  the exact prompt files staged for detection and identifies the tool-list
+  expansion and actor lines. A successful comparison is not clearance:
+  the strict detector and the current-head verdict must both pass.
 - Evidence selection ignores later unauthenticated same-name checks, but a
   newer authenticated failing verdict always blocks; older success is not revived.
 - Autonomous publication requires verified factory ownership and repeats

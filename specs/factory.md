@@ -55,7 +55,11 @@
   existing QA and security requirements trigger fresh reviews without label
   churn. QA waits for the native PR CI attempt and required jobs for that base
   and head. These reviews validate rendered GitHub context before model execution
-  and keep strict detection before publication. Never reuse a flagged output.
+  and keep strict detection before publication. QA and security also compare
+  the detector's staged prompt, template and import tree with a separate copy
+  of the original activation. The verifier locates the native actor after
+  the compiler's tool-list expansion and supplies a field map, not a verdict.
+  No detector input or result is rewritten. Never reuse a flagged output.
   Maintenance checks do not replace controller dispatch receipts for enrolled PRs.
 - PR reviewers establish the exact base/head revisions and inspect their
   committed merge-base-to-head diff. Restored trusted instructions, synthetic

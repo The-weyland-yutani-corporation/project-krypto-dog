@@ -409,7 +409,6 @@ describe("agentic SDLC workflow contracts", () => {
       expect(workflow).toContain(
         "needs.detection.outputs.detection_success == 'true'",
       );
-      expect(workflow).toContain("continue-on-error: false");
     }
     expect(selfHeal).toContain("correlation_id:");
     expect(selfHeal).toContain("head_sha:");
@@ -417,6 +416,21 @@ describe("agentic SDLC workflow contracts", () => {
     expect(selfHeal).toContain("Restore trusted agent instructions");
     expect(selfHeal).toContain("Verify dispatched PR head");
   });
+
+  it.each(["code-review", "qa-test-plan", "security-review", "trading-safety-review"])(
+    "requires strict detection in the compiled %s before publishing a verdict", (id) => {
+      const { jobs } = parse(read(`.github/workflows/${id}.lock.yml`));
+      const steps = jobs.detection.steps.filter(
+        (step: { env?: Record<string, string> }) => step.env?.GH_AW_DETECTION_CONTINUE_ON_ERROR !== undefined,
+      );
+      expect(steps.length).toBeGreaterThan(0);
+      for (const step of steps) expect(step.env.GH_AW_DETECTION_CONTINUE_ON_ERROR).toBe("false");
+      expect(jobs.detection["continue-on-error"]).not.toBe(true);
+      expect(jobs.create_pr_check.if).toContain("needs.detection.result == 'success'");
+      expect(jobs.create_pr_check.if).toContain("needs.detection.outputs.detection_success == 'true'");
+      expect(jobs.safe_outputs.if).toContain("needs.detection.result == 'success'");
+    },
+  );
 
   // gh-aw skips its PR checkout on workflow_dispatch ("No pull request context
   // available"), so the agent workspace stays on the default branch. A guard that

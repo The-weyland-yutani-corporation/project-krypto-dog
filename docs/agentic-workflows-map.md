@@ -28,11 +28,11 @@ _Generated from `.github/workflows/*.md` frontmatter by `scripts/generate-agenti
 | `opportunity-discovery` | `trading-growth-pm.md` | manual | `add-comment`, `create-issue`, `noop` | 5000 / 20000 |
 | `pm-triage` | `product-manager.md` | manual; issue: labeled, opened, reopened | `add-comment`, `add-labels`, `create-issue`, `noop`, `remove-labels` | 5000 / 20000 |
 | `pr-self-heal` | `project-krypto-dev.md` | manual | `add-comment`, `add-labels`, `noop`, `push-to-pull-request-branch` | 5000 / 20000 |
-| `qa-test-plan` | `qa-engineer.md` | manual; issue label: needs-qa; PR: labeled, synchronize | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
+| `qa-test-plan` | `qa-engineer.md`, `review-context.md` | manual; issue label: needs-qa; PR: labeled, synchronize | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
 | `release-readiness` | `release-manager.md` | manual; /release-readiness; PR: labeled | `add-comment`, `create-issue`, `noop` | 5000 / 20000 |
 | `research-brief` | `researcher.md` | manual; /research; issue label: ai:research | `add-comment`, `create-issue`, `noop`, `remove-labels` | 5000 / 20000 |
 | `rubber-duck-architecture` | `rubber-duck.md` | manual; issue label: needs-rubber-duck; PR: labeled | `add-comment`, `add-labels`, `noop`, `remove-labels` | 5000 / 20000 |
-| `security-review` | `security-reviewer.md` | manual; issue label: security-review; PR: labeled, synchronize | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
+| `security-review` | `review-context.md`, `security-reviewer.md` | manual; issue label: security-review; PR: labeled, synchronize | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
 | `trading-safety-review` | `trading-safety-reviewer.md` | manual; issue label: trading-safety; PR: labeled, opened, reopened, synchronize (path-scoped) | `add-comment`, `add-labels`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
 
 <!-- generated:workflow-inventory:end -->
