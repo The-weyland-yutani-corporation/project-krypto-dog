@@ -1,0 +1,83 @@
+name: Factory Scheduler Health
+
+on:
+  schedule:
+    - cron: "19 * * * *"
+  workflow_dispatch: {}
+  workflow_run:
+    workflows: ["Azure deploy prod"]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-scheduler-health
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    name: Observe the deployed paper schedule
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    environment: production-promotion
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            .github/agentic-policy.json
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify the release binding, schedule, alert and execution inventory
+        uses: actions/github-script@v9
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          PROD_RESOURCE_GROUP_NAME: ${{ vars.PROD_RESOURCE_GROUP_NAME }}
+          POSTGRES_SERVER_NAME: psql-krypto-prod02
+          WEB_APP_NAME: ca-prod-web
+          PROD_HOURLY_JOB_NAME: caj-prod-agent-run
+          PROD_DAILY_JOB_NAME: caj-prod-daily-summary
+          PREFLIGHT_JOB_NAME: caj-prod-preflight
+          VERIFIED_BACKUP_JOB_NAME: caj-prod-verified-backup
+          MIGRATE_INIT_JOB_NAME: caj-prod-migrate-init
+          TARGET_SMOKE_JOB_NAME: caj-prod-target-smoke
+          ACTIVATION_CHECK_JOB_NAME: caj-prod-activation-check
+        with:
+          script: |
+            const { observePaperScheduler } = require("./.github/scripts/azure/production-promotion.cjs");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            let observation;
+            try {
+              observation = await observePaperScheduler({ github, ...context.repo, env: process.env });
+            } catch {
+              core.setFailed("Scheduler health unknown: live binding, execution or monitoring proof unavailable.");
+              return;
+            }
+            fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "receipt.json"), JSON.stringify({
+              ...observation, observerRunId: context.runId, observerAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+            }));
+            if (observation.state !== "healthy") core.setFailed(`Paper schedule: ${observation.state}`);
+      - name: Publish only the nonsecret observation
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scheduler-health-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
+          retention-days: 7

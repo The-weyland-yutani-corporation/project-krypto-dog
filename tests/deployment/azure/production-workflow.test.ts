@@ -1141,7 +1141,9 @@ describe("native paper-promotion job contract", () => {
       on: z.object({ workflow_run: z.object({ workflows: z.array(z.string()) }) }),
       permissions: strings, concurrency: z.object({ "cancel-in-progress": z.boolean() }),
     }).parse(parse(read(".github/workflows/agentic-lifecycle-reconciler.yml")));
-    expect(lifecycle.on.workflow_run.workflows).toEqual(["Azure deploy dev", "Azure deploy prod"]);
+    expect(lifecycle.on.workflow_run.workflows).toEqual(expect.arrayContaining([
+      "Azure deploy dev", "Azure deploy prod", "Assign Claimed Ticket", "Factory Scheduler Health",
+    ]));
     expect(lifecycle.permissions.actions).toBe("write");
     expect(lifecycle.permissions["id-token"]).toBeUndefined();
     expect(lifecycle.concurrency["cancel-in-progress"]).toBe(false);

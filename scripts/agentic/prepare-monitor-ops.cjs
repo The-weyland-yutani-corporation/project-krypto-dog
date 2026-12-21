@@ -52,6 +52,12 @@ function validateHealth(snapshot, mode) {
     snapshot.workflows.length === 0 ||
     !isRecord(snapshot.issues) ||
     !isRecord(snapshot.pullRequests) ||
+    !isRecord(snapshot.delivery) ||
+    !["active", "paused", "shadow"].includes(snapshot.delivery.mode) ||
+    !["observed-healthy", "unknown"].includes(snapshot.delivery.scheduler) ||
+    !isRecord(snapshot.delivery.latest) ||
+    (snapshot.delivery.mission !== null && (!isRecord(snapshot.delivery.mission) ||
+      !isRecord(snapshot.delivery.mission.stages) || !Array.isArray(snapshot.delivery.mission.sampled))) ||
     !isRecord(snapshot.telemetry) ||
     !isRecord(snapshot.thresholds) ||
     !Array.isArray(snapshot.thresholds.breaches) ||

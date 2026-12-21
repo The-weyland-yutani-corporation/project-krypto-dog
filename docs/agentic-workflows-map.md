@@ -2,7 +2,7 @@
 
 ## SDLC lifecycle
 
-Human-approved goal -> eligible issue -> owned claim -> implementation PR -> current-head reviews/checks -> bounded repair or merge -> exact-SHA development/shadow deployment -> done. Labels and deterministic workflows own transitions; ambiguity blocks.
+Standing mission and signals -> triaged issue -> owned claim -> one implementation PR -> current-head checks and independent reviews -> bounded repair or exact-head merge -> same-merge development/shadow and scheduled paper production -> lifecycle completion. Monitoring routes incidents back to intake. The [restart canary](./agentic-software-factory.md#restart-and-proof) also proves a non-shipping feedback round trip.
 
 ## Safety and governance model
 
@@ -24,15 +24,15 @@ _Generated from `.github/workflows/*.md` frontmatter by `scripts/generate-agenti
 | `docs-sync` | `docs-spec-writer.md` | manual; issue label: docs-sync; PR: labeled | `add-comment`, `create-issue`, `create-pull-request`, `noop`, `remove-labels` | 5000 / 20000 |
 | `em-planning` | `engineering-manager.md` | manual; issue label: ready-for-planning | `add-comment`, `add-labels`, `create-issue`, `noop`, `remove-labels` | 5000 / 20000 |
 | `harness-entropy` | `Built-in prompt` | manual; schedule: weekly on monday | `create-issue`, `noop` | 5000 / 20000 |
-| `implement-ticket` | `project-krypto-dev.md` | manual | `add-comment`, `assign-to-agent`, `noop` | 5000 / 20000 |
+| `implement-ticket` | `project-krypto-dev.md` | manual | `assign-to-agent`, `noop` | 5000 / 20000 |
 | `opportunity-discovery` | `trading-growth-pm.md` | manual | `add-comment`, `create-issue`, `noop` | 5000 / 20000 |
 | `pm-triage` | `product-manager.md` | manual; issue: labeled, opened, reopened | `add-comment`, `add-labels`, `create-issue`, `noop`, `remove-labels` | 5000 / 20000 |
 | `pr-self-heal` | `project-krypto-dev.md` | manual | `add-comment`, `add-labels`, `noop`, `push-to-pull-request-branch` | 5000 / 20000 |
-| `qa-test-plan` | `qa-engineer.md` | manual; issue label: needs-qa; PR: labeled | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
+| `qa-test-plan` | `qa-engineer.md`, `review-context.md` | manual; issue label: needs-qa; PR: labeled, synchronize | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
 | `release-readiness` | `release-manager.md` | manual; /release-readiness; PR: labeled | `add-comment`, `create-issue`, `noop` | 5000 / 20000 |
 | `research-brief` | `researcher.md` | manual; /research; issue label: ai:research | `add-comment`, `create-issue`, `noop`, `remove-labels` | 5000 / 20000 |
 | `rubber-duck-architecture` | `rubber-duck.md` | manual; issue label: needs-rubber-duck; PR: labeled | `add-comment`, `add-labels`, `noop`, `remove-labels` | 5000 / 20000 |
-| `security-review` | `security-reviewer.md` | manual; issue label: security-review; PR: labeled | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
+| `security-review` | `review-context.md`, `security-reviewer.md` | manual; issue label: security-review; PR: labeled, synchronize | `add-comment`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
 | `trading-safety-review` | `trading-safety-reviewer.md` | manual; issue label: trading-safety; PR: labeled, opened, reopened, synchronize (path-scoped) | `add-comment`, `add-labels`, `create-issue`, `jobs`, `noop` | 5000 / 20000 |
 
 <!-- generated:workflow-inventory:end -->

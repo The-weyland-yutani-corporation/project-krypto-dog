@@ -2,6 +2,8 @@
 
 const { AGENTIC_POLICY } = require("./agentic-policy.cjs");
 const { createCreditAdmission } = require("./agentic-credit-admission.cjs");
+const { isNonShippingIssue } = require("./agentic-factory-policy.cjs");
+const { rehearsalCorrelation, reserveRehearsal, SIGNAL } = require("./agentic-signals.cjs");
 
 const STAGES = Object.freeze([
   { label: "needs-rubber-duck", workflow: "rubber-duck-architecture.lock.yml", input: "target" },
@@ -31,7 +33,7 @@ async function runFactoryIntake({ github, context, core, queueResult, now = new 
   if (!AGENTIC_POLICY.autonomy.enabled || queueResult.mode !== "active" ||
       queueResult.autoPaused || queueResult.blocked || !queueResult.activeGoal ||
       queueResult.creditAdmission?.allowed === false ||
-      queueResult.dispatched || !(queueResult.budgetRemaining > 0)) return;
+      queueResult.dispatched) return;
   if (!Number.isFinite(Date.parse(now))) throw new Error("Intake requires a valid clock.");
   const { owner, repo } = context.repo;
   const defaultBranch = context.payload?.repository?.default_branch;
@@ -41,10 +43,8 @@ async function runFactoryIntake({ github, context, core, queueResult, now = new 
   const issues = (await github.paginate(github.rest.issues.listForRepo, {
     owner, repo, state: "open", labels: "agentic-factory", per_page: 100,
   })).filter((issue) => !issue.pull_request);
-  if (issues.filter((issue) => [...names(issue)].some((label) => IN_FLIGHT.has(label))).length >= goal.concurrencyLimit) {
-    core.info("Intake waiting: active implementation WIP is full.");
-    return;
-  }
+  const triageOnly = Boolean(queueResult.deliveryHold) || !(queueResult.budgetRemaining > 0) ||
+    issues.filter((issue) => [...names(issue)].some((label) => IN_FLIGHT.has(label))).length >= goal.concurrencyLimit;
 
   const day = new Date(now).toISOString().slice(0, 10);
   const ownedIssues = (await github.paginate(
@@ -68,11 +68,13 @@ async function runFactoryIntake({ github, context, core, queueResult, now = new 
     }
     return cache.get(workflow);
   };
+  const priority = (issue) => rehearsalCorrelation(issue) ? 0 : SIGNAL.test(issue.body) || names(issue).has("priority:P0") ? 1 : 2;
   const candidates = ownedIssues.filter((issue) => {
     const labels = names(issue);
-    return !labels.has("blocked") && !labels.has("factory:goal") &&
+    return !labels.has("blocked") && (!isNonShippingIssue(issue) || rehearsalCorrelation(issue)) &&
+      (!triageOnly || labels.has("needs-triage")) &&
       STAGES.some((stage) => labels.has(stage.label));
-  }).sort((left, right) => left.number - right.number);
+  }).sort((left, right) => priority(left) - priority(right) || left.number - right.number);
 
   for (const issue of candidates) {
     const stages = STAGES.filter((stage) => names(issue).has(stage.label));
@@ -81,18 +83,24 @@ async function runFactoryIntake({ github, context, core, queueResult, now = new 
       continue;
     }
     const stage = stages[0];
-    const correlation = `factory-intake:${day}:${issue.number}:${stage.workflow}`;
+    const rehearsal = rehearsalCorrelation(issue);
+    const correlation = rehearsal || `factory-intake:${day}:${issue.number}:${stage.workflow}`;
     const reason = dispatchDecision(await runsFor(stage.workflow), correlation);
     if (reason !== "dispatch") {
       core.info(`Issue #${issue.number}: ${stage.workflow} ${reason}.`);
       continue;
     }
     if (!(await admitCredits(stage.workflow)).allowed) return;
+    if (rehearsal && !(await reserveRehearsal({ github, owner, repo, issue, correlation }))) {
+      core.info(`Rehearsal #${issue.number} already has a dispatch reservation.`);
+      continue;
+    }
     await github.rest.actions.createWorkflowDispatch({
       owner, repo, workflow_id: stage.workflow, ref: defaultBranch,
       inputs: {
         [stage.input]: String(issue.number),
         correlation_id: correlation,
+        ...(rehearsal ? { rehearsal: "true" } : {}),
         aw_context: JSON.stringify({ item_type: "issue", item_number: issue.number }),
       },
     });
@@ -101,7 +109,7 @@ async function runFactoryIntake({ github, context, core, queueResult, now = new 
   }
 
   // Discovery has a separate one-attempt/day cap; dispatch uncertainty is never retried here.
-  if (ownedIssues.some((issue) => names(issue).has("ready-for-ai-dev"))) return;
+  if (triageOnly || ownedIssues.some((issue) => names(issue).has("ready-for-ai-dev"))) return;
   const workflow = "opportunity-discovery.lock.yml";
   const correlation = `factory-intake:${day}:discovery`;
   const reason = dispatchDecision(await runsFor(workflow), correlation, 1);

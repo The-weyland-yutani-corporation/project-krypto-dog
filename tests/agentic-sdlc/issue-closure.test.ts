@@ -191,10 +191,10 @@ function controllerFixture() {
     node_id: AGENTIC_POLICY.copilotBotNodeId,
   };
   const pullRequest = {
-    ...target, state: "open", draft: false, mergeable_state: "clean", auto_merge: null,
+    ...target, state: "open", created_at: assignedAt, draft: false, mergeable_state: "clean", auto_merge: null,
     title: "[ai-dev] Improve contributor guide", body: `<!-- factory-claim:${nonce} -->\nRefs #9`,
     labels: [{ name: "agentic-automerge" }, { name: "risk:routine" }],
-    base: { ref: "main", repo: { full_name: "o/r" } },
+    base: { ref: "main", sha: "d".repeat(40), repo: { full_name: "o/r" } },
     head: { sha, repo: { full_name: "o/r" } }, user: copilotActor,
   };
   const issue = {
@@ -226,7 +226,7 @@ function controllerFixture() {
       })} -->`,
     },
   ];
-  const workflows = ["ci.yml", "code-review.lock.yml"];
+  const workflows = ["agentic-ci.yml", "code-review.lock.yml"];
   const records = workflows.map((workflow) => createDispatchRecord({
     pullNumber: 8, headSha: sha, workflow, runId: 1, runAttempt: 1,
   }));
@@ -244,13 +244,13 @@ function controllerFixture() {
   ];
   const checks = ["Quality and evidence gates", "PostgreSQL migrations and execution", "Agentic code review"].map((name, index) => ({
     id: 20 + index, name, head_sha: sha, status: "completed", conclusion: "success",
-    app: { slug: "github-actions" }, details_url: `https://github.com/o/r/actions/runs/${index < 2 ? 2 : 3}`,
+    app: { slug: "github-actions" }, details_url: `https://github.com/o/r/runs/${20 + index}`,
   }));
   const receipts = [
     { schemaVersion: 1, runId: 1, runAttempt: 1, dispatches: records },
     ...[2, 3].map((runId) => ({
       schemaVersion: 1, runId, runAttempt: 1, pullNumber: 8, headSha: sha,
-      checks: checks.filter((check) => check.details_url.endsWith(`/${runId}`))
+      checks: (runId === 2 ? checks.slice(0, 2) : checks.slice(2))
         .map(({ id, name, conclusion }) => ({ id, name, conclusion })),
     })),
   ];
@@ -305,9 +305,10 @@ function controllerFixture() {
       checks: { listForRef: "checks" },
       actions: {
         getWorkflowRun: jest.fn(async (params: { run_id: number }) => ({ data: runs.find((run) => run.id === params.run_id) })),
-        listWorkflowRuns: jest.fn(async (params: { workflow_id: string }) => ({
-          data: { workflow_runs: runs.filter((run) => run.path === `.github/workflows/${params.workflow_id}`) },
-        })),
+        listWorkflowRuns: jest.fn(async (params: { workflow_id: string }) => {
+          const filtered = runs.filter((run) => run.path === `.github/workflows/${params.workflow_id}`);
+          return { data: { total_count: filtered.length, workflow_runs: filtered } };
+        }),
         listWorkflowRunArtifacts: "artifacts",
         downloadArtifact: jest.fn(async (params: { artifact_id: number }) => ({ data: archive(receipts[params.artifact_id - 101]) })),
         createWorkflowDispatch: jest.fn(async () => ({})),
@@ -331,6 +332,66 @@ function controllerFixture() {
 }
 
 describe("native closure guard across actual controller authorization and publication", () => {
+  beforeEach(() => {
+    const delivery = jest.requireActual<{
+      deliveryAdmission(input: object): Promise<{ allowed: boolean; releaseSha: string }>;
+    }>("../../.github/scripts/agentic-delivery.cjs");
+    jest.spyOn(delivery, "deliveryAdmission").mockResolvedValue({ allowed: true, releaseSha: "d".repeat(40) });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it("requires the original approved head, isolated publisher and real receipts in the canary trace", async () => {
+    const { verifyCanaryHandoff } = jest.requireActual<{
+      verifyCanaryHandoff(input: object): Promise<number[]>;
+    }>("../../.github/scripts/agentic-delivery.cjs");
+    const h = controllerFixture();
+    const mergeSha = "b".repeat(40);
+    const pull = { ...h.pullRequest, merged: true, merge_commit_sha: mergeSha, merged_by: { type: "User", node_id: h.assignmentActorNodeId } };
+    const github = { ...h.github, rest: {
+      ...h.github.rest, pulls: { ...h.github.rest.pulls, get: async () => ({ data: pull }) },
+      repos: { getCommit: async () => ({ data: {
+        sha: mergeSha, commit: { message: `[factory] Merge PR #8\n\nVerified head: ${sha}\n\nIssue completion requires exact-source lifecycle evidence.` },
+      } }) },
+    } };
+    const trace = () => verifyCanaryHandoff({ ...h, github, pull, files: [{ filename: "docs/e2e/factory-full-heartbeat.md", status: "modified" }] });
+    await expect(trace()).resolves.toEqual([20, 21, 22]);
+    pull.merged_by.node_id = "U_other";
+    await expect(trace()).rejects.toThrow("publisher");
+    pull.merged_by.node_id = h.assignmentActorNodeId;
+    h.checks.pop();
+    await expect(trace()).rejects.toThrow("authenticated");
+  });
+
+  it.each(["finished", "failed", "restarted", "changed-head", "human-draft"])(
+    "only passes a finished, owned draft to review, never directly to merge: %s",
+    async (scenario) => {
+      const h = controllerFixture();
+      h.pullRequest.draft = true;
+      const read = h.github.paginate.getMockImplementation();
+      if (!read) throw new Error("Missing pagination fixture");
+      const actor = { type: "User", node_id: h.assignmentActorNodeId };
+      const timeline = [
+        { event: "copilot_work_started", actor, created_at: "2026-10-22T01:00:00Z" },
+        { event: "committed", sha: scenario === "changed-head" ? "d".repeat(40) : sha, committer: { date: "2026-10-22T01:01:00Z" } },
+        { event: scenario === "failed" ? "copilot_work_finished_failure" : "copilot_work_finished", actor, created_at: "2026-10-22T01:02:00Z" },
+      ];
+      if (scenario === "human-draft" || scenario === "restarted") timeline.push({
+        event: scenario === "human-draft" ? "convert_to_draft" : "copilot_work_started", actor, created_at: "2026-10-22T01:03:00Z",
+      });
+      h.github.paginate.mockImplementation((endpoint, args) =>
+        endpoint === "timeline" && args.issue_number === 8 ? Promise.resolve(timeline) : read(endpoint, args));
+      h.github.graphql.mockResolvedValue({ markPullRequestReadyForReview: {
+        pullRequest: { id: target.node_id, headRefOid: sha, isDraft: false },
+      } });
+      await reconciler.reconcileAgenticPullRequests(h.reconciliation);
+      if (scenario === "finished") {
+        expect(h.github.graphql).toHaveBeenCalledWith(expect.stringContaining("markPullRequestReadyForReview"), { id: target.node_id });
+      } else expect(h.github.graphql).not.toHaveBeenCalled();
+      expect(h.onVerifiedMerge).not.toHaveBeenCalled();
+      expect(h.github.rest.actions.createWorkflowDispatch).not.toHaveBeenCalled();
+    },
+  );
+
   it("reconciles and publishes an owned no-association PR using each phase's credential", async () => {
     const fixture = controllerFixture();
     fixture.pullRequest.title = "[ai-dev] Fixes #10";

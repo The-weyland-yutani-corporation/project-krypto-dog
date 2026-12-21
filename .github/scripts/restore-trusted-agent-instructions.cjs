@@ -16,6 +16,29 @@ function isAgentInstructionPath(filePath) {
   return path.posix.basename(filePath) === "AGENTS.md";
 }
 
+// Check the actual rendered fields before the model runs. Never rewrite the
+// prompt, template or detector inputs, and do not log their contents.
+function verifyReviewContext(systemPrompt, env) {
+  const blocks = [...systemPrompt.matchAll(/<github-context>([\s\S]*?)<\/github-context>/g)];
+  const fields = blocks[0]?.[1].split(/\r?\n/).map((line) => line.trim()).filter(Boolean) || [];
+  const expected = new Set([
+    `- **actor**: ${env.GITHUB_ACTOR}`,
+    `- **repository**: ${env.GITHUB_REPOSITORY}`,
+    `- **workflow-run-id**: ${env.GITHUB_RUN_ID}`,
+  ]);
+  if (env.GITHUB_EVENT_NAME === "pull_request" || fields.some((line) => line.startsWith("- **pull-request-number**:"))) {
+    expected.add(`- **pull-request-number**: #${env.REVIEW_CONTEXT_PR}`);
+  }
+  const workspace = fields.filter((line) => /^- \*\*workspace\*\*: \/\S+$/.test(line));
+  if (blocks.length !== 1 || !/^[\w.-]+(?:\[bot\])?$/.test(env.GITHUB_ACTOR || "") ||
+      !/^[\w.-]+\/[\w.-]+$/.test(env.GITHUB_REPOSITORY || "") ||
+      !/^[1-9]\d*$/.test(env.GITHUB_RUN_ID || "") || !/^[1-9]\d*$/.test(env.REVIEW_CONTEXT_PR || "") ||
+      workspace.length > 1 || fields.length !== expected.size + workspace.length ||
+      ![...expected].every((field) => fields.includes(field))) {
+    throw new Error("Review activation metadata does not match the native GitHub context.");
+  }
+}
+
 function gitObjectExists(objectName) {
   const result = spawnSync("git", ["cat-file", "-e", objectName], {
     encoding: "utf8",
@@ -66,10 +89,14 @@ function restoreTrustedAgentInstructions({
 }
 
 if (require.main === module) {
+  if (process.env.REVIEW_CONTEXT_PR !== undefined) {
+    verifyReviewContext(fs.readFileSync("/tmp/gh-aw/aw-prompts/system.txt", "utf8"), process.env);
+  }
   restoreTrustedAgentInstructions();
 }
 
 module.exports = {
   isAgentInstructionPath,
   restoreTrustedAgentInstructions,
+  verifyReviewContext,
 };

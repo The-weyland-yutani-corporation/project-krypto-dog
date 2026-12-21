@@ -37,6 +37,7 @@ const {
 } = require("./agentic-queue-runtime.cjs");
 
 const { planPromotions } = require("./agentic-backlog-promoter.cjs");
+const { isNonShippingIssue } = require("./agentic-factory-policy.cjs");
 const { AGENTIC_POLICY } = require("./agentic-policy.cjs");
 const { AUTONOMOUS_GOAL_LABEL } = require("./agentic-autonomy.cjs");
 
@@ -479,9 +480,7 @@ async function runBacklogPromoter({ github, context, core, config = {} }) {
   const backlogIssues = await listIssuesWithLabels(github, owner, repo, [FACTORY_LABEL], "open");
   const candidates = [];
   for (const issue of backlogIssues) {
-    if (normalizeLabels(issue.labels).includes(GOAL_LABEL)) {
-      continue; // goals are not implementable candidates
-    }
+    if (isNonShippingIssue(issue)) continue;
     candidates.push(
       await buildCandidate({
         github,

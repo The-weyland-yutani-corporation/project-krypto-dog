@@ -181,7 +181,7 @@ function evaluateAutoMergeArming({
  * applied by a real human `User`; a bot-applied or unattested activation is
  * downgraded to `paused`, matching the PR reconciler.
  */
-async function resolveHumanAttestedFactoryMode({ github, core, owner, repo }) {
+async function readFactoryControl({ github, core, owner, repo }) {
   try {
     const controlIssues = (await github.paginate(
       github.rest.issues.listForRepo,
@@ -197,12 +197,12 @@ async function resolveHumanAttestedFactoryMode({ github, core, owner, repo }) {
       core.warning(
         `Expected exactly one open factory-control issue; found ${controlIssues.length}. Not arming auto-merge.`,
       );
-      return FACTORY_MODES.PAUSED;
+      return { mode: FACTORY_MODES.PAUSED };
     }
 
     const mode = resolveFactoryModeFromLabels(controlIssues[0].labels);
     if (mode !== FACTORY_MODES.ACTIVE) {
-      return mode;
+      return { mode };
     }
 
     const timeline = await github.paginate(
@@ -235,16 +235,20 @@ async function resolveHumanAttestedFactoryMode({ github, core, owner, repo }) {
       core.warning(
         "Factory active mode lacks a current human label event; not arming auto-merge.",
       );
-      return FACTORY_MODES.PAUSED;
+      return { mode: FACTORY_MODES.PAUSED };
     }
 
-    return FACTORY_MODES.ACTIVE;
+    return { mode: FACTORY_MODES.ACTIVE, activation: latestActivation, controlNumber: controlIssues[0].number };
   } catch (error) {
     core.warning(
       `Could not resolve factory mode; not arming auto-merge: ${getErrorMessage(error)}`,
     );
-    return FACTORY_MODES.PAUSED;
+    return { mode: FACTORY_MODES.PAUSED };
   }
+}
+
+async function resolveHumanAttestedFactoryMode(input) {
+  return (await readFactoryControl(input)).mode;
 }
 
 /**
@@ -356,6 +360,7 @@ module.exports = {
   getCheckState,
   isRetryableAutoMergeStateError,
   isSameRepositoryPullRequest,
+  readFactoryControl,
   resolveHumanAttestedFactoryMode,
   sweepAutoMergeReadyPullRequests,
 };

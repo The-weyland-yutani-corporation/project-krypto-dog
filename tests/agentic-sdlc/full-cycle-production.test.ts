@@ -62,6 +62,7 @@ function harness() {
     }),
   };
   const verifyAssignment = jest.fn(async () => ({ valid: true }));
+  const verifyCanaryHandoff = jest.fn(async () => [31, 32, 33]);
   const resolveMode = jest.fn(async () => "active");
   const lifecycle = { ...actualLifecycle, verifyPersistedAssignmentProvenance: verifyAssignment, resolveFactoryMode: resolveMode };
   const identity = {
@@ -73,12 +74,14 @@ function harness() {
   const requireModule = (name: string) => {
     if (name === "node:path") return path;
     if (name.endsWith("agentic-lifecycle-reconciler.cjs")) return lifecycle;
+    if (name.endsWith("agentic-delivery.cjs")) return { verifyCanaryHandoff };
     if (name.endsWith("agentic-factory-policy.cjs")) return policy;
     if (name.endsWith("production-evidence.cjs")) return productionEvidence;
     if (name.endsWith("agentic-identity.cjs")) return identity;
     throw new Error(`Unexpected canary module ${name}`);
   };
-  const core = { info: jest.fn() };
+  const summary = { addHeading: jest.fn().mockReturnThis(), addRaw: jest.fn().mockReturnThis(), write: jest.fn() };
+  const core = { info: jest.fn(), setOutput: jest.fn(), summary };
   const env = {
     CANARY_ISSUE: "42", REQUESTED_AT: f.time(-240), FACTORY_ASSIGNMENT_ACTOR_NODE_ID: "U_assignment",
     GITHUB_WORKSPACE: root, GITHUB_RUN_ID: "500", GITHUB_REPOSITORY: "owner/project", GITHUB_SERVER_URL: "https://github.com",
@@ -103,6 +106,8 @@ describe("full canary paper-production proof", () => {
     expect(h.identity.resolveRepositoryCopilotIdentity).toHaveBeenCalledWith(expect.objectContaining({ verifyPinnedIdentity: true }));
     expect(h.f.github.rest.actions.downloadArtifact).toHaveBeenCalledWith(expect.objectContaining({ artifact_id: 502 }));
     expect(h.core.info).toHaveBeenCalledWith(expect.stringContaining("scheduled paper-production evidence"));
+    expect(h.core.setOutput).toHaveBeenCalledWith("merge_sha", h.f.sha);
+    expect(h.core.summary.addRaw).toHaveBeenCalledWith(expect.stringContaining(`checks 31, 32, 33 / merge ${h.f.sha}`));
     expect(workflow.jobs["full-cycle"]["timeout-minutes"]).toBe(360);
     expect(script).toContain("330 * 60 * 1000");
   });

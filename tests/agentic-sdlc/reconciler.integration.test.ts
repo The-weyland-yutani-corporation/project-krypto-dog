@@ -468,7 +468,7 @@ function createHarness(options: HarnessOptions = {}) {
           head_sha: run.head_sha ?? pull.head.sha,
         }));
       }
-      if (workflowId === "ci.yml") {
+      if (workflowId === "agentic-ci.yml") {
         return [
           successRun(20 + index, "CI", {
             head_sha: pull.head.sha,
@@ -693,7 +693,7 @@ describe("agentic PR reconciler integration", () => {
       credit: credits, checksBySha: { "sha-1": [] },
       runs: {
         [runKey("code-review.lock.yml", "sha-1")]: [],
-        [runKey("ci.yml", "sha-1")]: [successRun(20, "CI", { conclusion: "failure" })],
+        [runKey("agentic-ci.yml", "sha-1")]: [successRun(20, "CI", { conclusion: "failure" })],
       },
     });
     expect(credits.api.downloadArtifact).toHaveBeenCalledTimes(1);
@@ -706,7 +706,7 @@ describe("agentic PR reconciler integration", () => {
     credits.addRun(20001);
     const { mocks } = await reconcile({
       credit: credits,
-      runs: { [runKey("ci.yml", "sha-1")]: [successRun(20, "CI", { conclusion: "failure" })] },
+      runs: { [runKey("agentic-ci.yml", "sha-1")]: [successRun(20, "CI", { conclusion: "failure" })] },
     });
     expect(credits.api.downloadArtifact).toHaveBeenCalledTimes(1);
     expect(mocks.createWorkflowDispatch).not.toHaveBeenCalled();
@@ -731,6 +731,7 @@ describe("agentic PR reconciler integration", () => {
 
   it.each([false, true])("fails closed after an activation timeline error (autonomous=%s)", async (autonomous) => {
     const { mocks, core } = await reconcile({ autonomous, controlTimelineError: true });
+    if (autonomous) expect(mocks.listWorkflowRuns).not.toHaveBeenCalled();
     expect(mocks.createWorkflowDispatch).not.toHaveBeenCalled();
     expect(mocks.addLabels).not.toHaveBeenCalled();
     expect(autoMergeCalls(mocks.graphql)).toHaveLength(0);
@@ -1133,7 +1134,7 @@ describe("agentic PR reconciler integration", () => {
     const { mocks } = await reconcile({
       checksBySha: { "sha-1": [] },
       runs: {
-        [runKey("ci.yml", "sha-1")]: [],
+        [runKey("agentic-ci.yml", "sha-1")]: [],
         [runKey("code-review.lock.yml", "sha-1")]: [],
       },
     });
@@ -1141,9 +1142,9 @@ describe("agentic PR reconciler integration", () => {
     expect(mocks.createWorkflowDispatch).toHaveBeenCalledWith({
       owner: "VeVarunSharma",
       repo: "project-krypto-dog",
-      workflow_id: "ci.yml",
+      workflow_id: "agentic-ci.yml",
       ref: "main",
-      inputs: dispatchMetadata("ci.yml", 1),
+      inputs: dispatchMetadata("agentic-ci.yml", 1),
     });
     expect(mocks.createWorkflowDispatch).toHaveBeenCalledWith({
       owner: "VeVarunSharma",
@@ -1569,35 +1570,35 @@ describe("agentic PR reconciler integration", () => {
     const { mocks } = await reconcile({
       pullRequests: [trusted, untrusted],
       runs: {
-        [runKey("ci.yml", "sha-1")]: [
+        [runKey("agentic-ci.yml", "sha-1")]: [
           successRun(101, "CI", { conclusion: "action_required" }),
         ],
-        [runKey("ci.yml", "sha-2")]: [
+        [runKey("agentic-ci.yml", "sha-2")]: [
           successRun(102, "CI", { conclusion: "action_required" }),
         ],
       },
     });
 
     const ciDispatches = mocks.createWorkflowDispatch.mock.calls.filter(
-      ([params]: [ApiParams]) => params.workflow_id === "ci.yml",
+      ([params]: [ApiParams]) => params.workflow_id === "agentic-ci.yml",
     );
     expect(ciDispatches).toEqual([
       [
         {
           owner: "VeVarunSharma",
           repo: "project-krypto-dog",
-          workflow_id: "ci.yml",
+          workflow_id: "agentic-ci.yml",
           ref: "main",
-          inputs: dispatchMetadata("ci.yml", 1),
+          inputs: dispatchMetadata("agentic-ci.yml", 1),
         },
       ],
       [
         {
           owner: "VeVarunSharma",
           repo: "project-krypto-dog",
-          workflow_id: "ci.yml",
+          workflow_id: "agentic-ci.yml",
           ref: "main",
-          inputs: dispatchMetadata("ci.yml", 2),
+          inputs: dispatchMetadata("agentic-ci.yml", 2),
         },
       ],
     ]);
@@ -1672,7 +1673,7 @@ describe("agentic PR reconciler integration", () => {
 
       const { mocks } = await reconcile({
         runs: {
-          [runKey("ci.yml", "sha-1")]: [ciRun],
+          [runKey("agentic-ci.yml", "sha-1")]: [ciRun],
           [runKey("code-review.lock.yml", "sha-1")]: [
             successRun(302, "Code Review"),
           ],
@@ -1736,7 +1737,7 @@ describe("agentic PR reconciler integration", () => {
   it("never routes action_required CI or review runs to self-heal", async () => {
     const { mocks } = await reconcile({
       runs: {
-        [runKey("ci.yml", "sha-1")]: [
+        [runKey("agentic-ci.yml", "sha-1")]: [
           successRun(501, "CI", { conclusion: "action_required" }),
         ],
         [runKey("code-review.lock.yml", "sha-1")]: [
@@ -1759,7 +1760,7 @@ describe("agentic PR reconciler integration", () => {
 
     expect(mocks.approveWorkflowRun).not.toHaveBeenCalled();
     expect(
-      dispatchedWorkflow(mocks.createWorkflowDispatch, "ci.yml"),
+      dispatchedWorkflow(mocks.createWorkflowDispatch, "agentic-ci.yml"),
     ).toBe(true);
     expect(
       dispatchedWorkflow(
@@ -1788,7 +1789,7 @@ describe("agentic PR reconciler integration", () => {
     });
     const { mocks } = await reconcile({
       runs: {
-        [runKey("ci.yml", "sha-1")]: [
+        [runKey("agentic-ci.yml", "sha-1")]: [
           successRun(601, "CI", { conclusion: "failure" }),
         ],
       },
@@ -1817,7 +1818,7 @@ describe("agentic PR reconciler integration", () => {
   it("labels a still-failing PR after a completed no-change heal run", async () => {
     const { mocks } = await reconcile({
       runs: {
-        [runKey("ci.yml", "sha-1")]: [
+        [runKey("agentic-ci.yml", "sha-1")]: [
           successRun(701, "CI", { conclusion: "failure" }),
         ],
         [runKey("pr-self-heal.lock.yml", "sha-1")]: [
@@ -1849,10 +1850,10 @@ describe("agentic PR reconciler integration", () => {
         1: [{ filename: "src/agent/run.ts", status: "modified" }],
       },
       runs: {
-        [runKey("ci.yml", "sha-1")]: [
+        [runKey("agentic-ci.yml", "sha-1")]: [
           successRun(801, "CI", { conclusion: "failure" }),
         ],
-        [runKey("ci.yml", "sha-2")]: [
+        [runKey("agentic-ci.yml", "sha-2")]: [
           successRun(802, "CI", { conclusion: "failure" }),
         ],
       },

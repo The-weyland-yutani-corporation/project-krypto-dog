@@ -570,6 +570,13 @@ const LIFECYCLE_STATES = Object.freeze({
 const LIFECYCLE_STATE_VALUES = Object.freeze(Object.values(LIFECYCLE_STATES));
 const LIFECYCLE_STATE_SET = new Set(LIFECYCLE_STATE_VALUES);
 
+function isNonShippingIssue(issue) {
+  return Boolean(issue.pull_request ||
+    (issue.labels || []).some((label) =>
+      ["factory-control", "factory:goal", "report"].includes(typeof label === "string" ? label : label?.name)) ||
+    /<!--\s*(?:gh-aw-threat-detected|factory-rehearsal:)/i.test(issue.body || ""));
+}
+
 // This hard blocking state requires a human operator to resume it. Boundary
 // review is also queue-blocking, but it may advance after a current-head
 // human approval.
@@ -672,6 +679,7 @@ const BLOCKING_QUEUE_LABELS = Object.freeze([
 const RISK_TIER_LABELS = Object.freeze([...RISK_TIER_ORDER]);
 
 module.exports = {
+  isNonShippingIssue,
   FACTORY_MODES,
   FACTORY_MODE_LABELS,
   resolveFactoryModeFromLabels,

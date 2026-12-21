@@ -14,7 +14,7 @@ on:
     types: [labeled, unlabeled]
   workflow_run:
     workflows:
-      [CI, Code Review, PR Self Heal, QA Test Plan, Security Review, Trading Safety Review]
+      [CI, Agentic PR CI, Code Review, PR Self Heal, QA Test Plan, Security Review, Trading Safety Review]
     types: [completed]
 
 concurrency:
@@ -23,6 +23,7 @@ concurrency:
 
 permissions:
   actions: write
+  deployments: read
   checks: write
   contents: read
   issues: write
@@ -98,6 +99,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           APPROVED_MERGES: ${{ steps.reconcile.outputs.approved_merges }}
+          EVIDENCE_TOKEN: ${{ github.token }}
           MERGE_TOKEN_CONFIGURED: ${{ secrets.GH_AW_AGENT_TOKEN != '' }}
           FACTORY_ASSIGNMENT_ACTOR_NODE_ID: ${{ vars.FACTORY_ASSIGNMENT_ACTOR_NODE_ID }}
         with:
@@ -118,7 +120,7 @@ jobs:
                 throw new Error("Invalid exact-head merge publication target.");
               }
               await mergeVerifiedHead({
-                github, ...context.repo, core,
+                github, evidenceClient: getOctokit(process.env.EVIDENCE_TOKEN), ...context.repo, core,
                 pullRequest: { number: item.number, head: { sha: item.headSha } },
                 assignmentActorNodeId: process.env.FACTORY_ASSIGNMENT_ACTOR_NODE_ID,
                 serverUrl: context.serverUrl,

@@ -6,6 +6,18 @@
 - The queue controller creates that goal once, owns claims, and dispatches at
   most one implementation per pass. Assignment limits reset at midnight UTC;
   WIP does not reset. Missing or malformed claim timestamps consume budget.
+- A separate trusted job tests the dedicated assignment identity, pinned bot,
+  repository capability and publisher read access before claims. A successful
+  read is not proof of write access. `preflight_only` additionally checks the
+  current release baseline. Relevant pushes to protected `main` check access;
+  a successful current-main scheduler observation triggers the full preflight.
+  Neither event, nor a preflight-only dispatch, can run the mutating queue job.
+- Admission is serialized through delivery, not just PR creation. New claims
+  and competing publications wait for lifecycle delivery states to clear and
+  for native paper evidence and a recent scheduler observation for current
+  `main`. Recheck the base before merging. Monitoring and bounded PM triage
+  can continue during this hold, but no additional discovery or planning
+  consumes the reserved implementation slot.
 - Exactly one `factory-control` issue remains the emergency switch:
   `active`, `shadow`, or `paused`. Missing/ambiguous means paused. The scheduled
   loops never clear a pause. The current activation label requires a human
@@ -20,10 +32,35 @@
 - Native goal relationships, exact allowed paths, closed dependencies, owned
   expiring claims, and unique assignment/PR provenance remain required.
   Legacy issues are not silently adopted into the standing mission.
+- The assignment worker accepts a fresh, bot-dispatched claim on `main` only.
+  Recheck the ticket and trusted nonce before execution. Match the run by
+  claim nonce, original/triggering identities, attempt and claim window.
+  A failed worker, conflicting dispatch or green no-op blocks and pauses;
+  a successful, unstaged assignment request still needs both native assignees
+  and their matching events within the lease. Never repeat an uncertain write.
+- Enroll one in-scope PR. An empty draft is not a proposed change. Only an
+  enrolled draft with verified ownership, a matching committed head and a
+  terminal native Copilot finish can be marked ready. Respect an intentional
+  conversion back to draft. Readiness never satisfies review. A platform-held
+  controller dispatch is an operator blocker, not permission to approve it.
 - Risk selects automated verification. Routine changes require quality,
   migrations, and code review; sensitive/boundary changes add QA and applicable
   security/trading-safety checks. Boundary risk alone does not require a human.
   Malformed or missing evidence never authorizes merge.
+  GH-AW filters label events after GitHub admits workflow concurrency.
+  Unrelated labels use run-specific groups so they cannot cancel a requested
+  specialist review, or each other, before the skipped jobs are recorded.
+  A cancelled run with no job inventory is still not proof of zero usage.
+- On a new head of an unblocked, non-draft, same-repository maintenance PR,
+  existing QA and security requirements trigger fresh reviews without label
+  churn. QA waits for the native PR CI attempt and required jobs for that base
+  and head. These reviews validate rendered GitHub context before model execution
+  and keep strict detection before publication. QA and security also compare
+  the detector's staged prompt, template and import tree with a separate copy
+  of the original activation. The verifier locates the native actor after
+  the compiler's tool-list expansion and supplies a field map, not a verdict.
+  No detector input or result is rewritten. Never reuse a flagged output.
+  Maintenance checks do not replace controller dispatch receipts for enrolled PRs.
 - PR reviewers establish the exact base/head revisions and inspect their
   committed merge-base-to-head diff. Restored trusted instructions, synthetic
   merge checkouts, and physical file modes are not evidence of PR changes.
@@ -35,6 +72,15 @@
   audits or completed exact-head CI. Delegated scopes must not overlap, and
   complete diff coverage and verdict quality remain required. Budget exhaustion
   blocks review; it never authorizes an alternate run, weaker review, or merge.
+- The dispatched quality receipt also requires exact-head harness integrity
+  and trusted scenarios. The latter exercises the proposed controllers and
+  policy with the workflow revision's tests, dependencies and routing corpus.
+  Candidate code runs as a non-root user in a read-only, networkless
+  container without runner credentials, repository metadata or shared cache.
+  Reconciler dispatches use `agentic-ci.yml`, which calls the shared CI
+  implementation. Only the ordinary CI workflow is a release trigger;
+  dispatching a PR check must not supersede the deployed `main` revision's
+  evidence with a skipped deployment wrapper.
 - GH-AW v1.2.2 skips its native daily-credit guard for manual `workflow_dispatch`
   without `aw_context` and dispatches carrying slash/label contexts. Trusted queue,
   intake and PR controllers therefore check recorded credits before claiming work,
@@ -67,6 +113,10 @@
   checked SHA. It does not leave a future head armed for auto-merge.
   Review runs also require the controller's immutable dispatch receipt and
   random nonce, with the original and rerun actor verified as the trusted bot.
+  GitHub may replace a check's workflow link with a check permalink. Resolve
+  the latest matching dispatch since PR creation and match its receipt to
+  the native check ID, never a run ID inferred from the displayed link.
+  Incomplete dispatch history or a pending newer run cannot authorize merge.
   Controller reruns require the exact recorded attempt and unchanged stable
   initiating identity; another actor's rerun cannot inherit that authorization.
   Labeling an arbitrary PR never grants factory ownership. Publication repeats
@@ -132,3 +182,23 @@
   native production proof and final ownership before accepting closure.
   It does not dispatch production or activate a paused factory. These
   source controls do not assert that commissioning or the canary has run.
+- After a human activation, reserve the first implementation for the current
+  full canary. The queue persists dispatch intent against the native human
+  label event before requesting one pilot. An uncertain dispatch never
+  authorizes a retry. A later scheduled canary may let already owned work drain.
+  Verify the publisher, merge message, checked head, immutable reviews and
+  continuous (not operator) delivery. The full canary additionally requires
+  a fresh, matching native scheduler observation and one staged PM result.
+  Release normal admission only after both legs pass for this activation.
+- A rehearsal is a tagged report under the goal, not an implementation or a
+  production incident. Use the regular intake and PM worker, but persist one
+  dispatch intent and force staged safe outputs. Require a single staged
+  comment outcome, no assignment or planning children, and a replay that finds
+  the same record. Close it `not_planned`, never `factory:done`. A failure
+  retains the stop; starting again does not reuse a partial claim.
+- Native factory and deployment failures use a trusted run/attempt identity,
+  grouped by workflow and failure class. Repeats update one incident. CI Doctor
+  retains its CI route and new GitHub requests use PM triage. A pause permits
+  recording observations but never advancing a delivery. Exclude reports,
+  control records, detection-flagged issues and rehearsals from promotion,
+  implementation and publication. Treat every signal as untrusted input.

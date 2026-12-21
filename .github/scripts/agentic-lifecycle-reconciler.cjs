@@ -1092,6 +1092,9 @@ async function validateAllowedPathsScope({ github, owner, repo, issue, pullReque
     per_page: 100,
   });
 
+  if (pullRequest.draft && pullRequest.state === "open" && !pullRequest.merged_at && files.length === 0) {
+    return { ok: false, reason: "empty-draft" };
+  }
   if (!policy.areChangedFilesWithinAllowedPaths(files, normalized.patterns)) {
     return { ok: false, reason: "changed-files-outside-allowed-paths" };
   }
@@ -1306,6 +1309,7 @@ async function handleClaimedState({
   now,
   copilotIdentity,
   assignmentActorNodeId,
+  autonomous,
 }) {
   let timeline;
   try {
@@ -1325,7 +1329,7 @@ async function handleClaimedState({
     );
   }
 
-  const result = classifyAssignmentEvidence({
+  let result = classifyAssignmentEvidence({
     issue,
     timeline,
     claim,
@@ -1333,7 +1337,23 @@ async function handleClaimedState({
     assignmentActorNodeId,
     now,
   });
+  if (autonomous && result.state !== "invalid") {
+    const { inspectAssignmentRun } = require("./agentic-assignment.cjs");
+    let worker;
+    try {
+      worker = await inspectAssignmentRun({ github, owner, repo, claim });
+    } catch {
+      throw new FactoryTrustSourceError("assignment-outcome-unavailable",
+        `Cannot verify the assignment outcome for issue #${issue.number}; do not redispatch.`);
+    }
+    if (worker.state === "invalid") result = worker;
+    if (worker.state === "pending") {
+      if (Date.parse(now) < Date.parse(claim.expiresAt)) return;
+      result = { state: "invalid", reason: "assignment-dispatch-unconfirmed" };
+    }
+  }
   if (result.state === "incomplete") {
+    core.info(`Issue #${issue.number}: awaiting native assignment evidence; not redispatching.`);
     return;
   }
   if (result.state === "invalid") {
@@ -1759,8 +1779,7 @@ async function handlePullRequestState({
 
   if (candidates.length === 0) {
     if (currentState === LIFECYCLE_STATES.IMPLEMENTING) {
-      // Zero candidates while implementing simply stays -- the agent has
-      // not opened its PR yet.
+      core.info(`Issue #${issue.number}: awaiting a claim-linked PR; implementation capacity remains reserved.`);
       return;
     }
     await blockIssue({
@@ -1809,6 +1828,10 @@ async function handlePullRequestState({
   let pullRequest = valid[0];
 
   const scopeCheck = await validateAllowedPathsScope({ github, owner, repo, issue, pullRequest });
+  if (scopeCheck.reason === "empty-draft") {
+    core.info(`PR #${pullRequest.number}: awaiting the first proposed change; not enrolling an empty draft.`);
+    return;
+  }
   if (!scopeCheck.ok) {
     await blockIssue({
       github, owner, repo, issue, comments, from: currentState,
@@ -2238,6 +2261,7 @@ async function reconcileIssue({
   now,
   copilotIdentity,
   assignmentActorNodeId,
+  autonomous,
 }) {
   const comments = await github.paginate(github.rest.issues.listComments, {
     owner,
@@ -2303,6 +2327,7 @@ async function reconcileIssue({
 
   if (currentState === LIFECYCLE_STATES.CLAIMED) {
     await handleClaimedState({
+      autonomous,
       github,
       core,
       owner,
@@ -2576,6 +2601,7 @@ async function reconcileFactoryLifecycle({
   for (const issue of issuesByNumber.values()) {
     try {
       await reconcileIssue({
+        autonomous,
         github,
         core,
         owner,

@@ -1,6 +1,8 @@
 ---
 description: Proactively discovers and creates high-quality PM/research opportunity tickets for the agentic SDLC factory. WIP-gated — produces at most one issue per run and calls noop when actionable backlog reaches 20 open issues.
 run-name: "${{ inputs.correlation_id || 'Opportunity Discovery' }}"
+concurrency:
+  job-discriminator: ${{ github.run_id }}
 on:
   bots: ["github-actions[bot]"]
   workflow_dispatch:
@@ -27,6 +29,8 @@ tools:
     toolsets: [default]
 network: defaults
 safe-outputs:
+  threat-detection:
+    continue-on-error: false
   create-issue:
     title-prefix: "[opportunity] "
     labels: [agentic-factory, opportunity, needs-rubber-duck]

@@ -34,6 +34,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
+const { isAutonomousGoal, AUTONOMOUS_GOAL_LABEL } = require("../../.github/scripts/agentic-autonomy.cjs");
+const { LIFECYCLE_STATE_VALUES, resolveFactoryModeFromLabels, isNonShippingIssue } = require("../../.github/scripts/agentic-factory-policy.cjs");
+const { isGitHubActionsBot } = require("../../.github/scripts/agentic-identity.cjs");
+const { SCHEDULER_HEALTH_WINDOW_MS } = require("../../.github/scripts/azure/production-evidence.cjs");
+const { findManagedAuditComment } = require("../../.github/scripts/agentic-lifecycle-reconciler.cjs");
 
 const SNAPSHOT_SCHEMA_VERSION = 1;
 
@@ -61,7 +66,10 @@ const DEFAULT_FAILING_CONCLUSIONS = [
  * appear in the GH-AW inventory but their conclusions are authoritative
  * evidence of an eval or harness-integrity regression.
  */
-const DEFAULT_AUXILIARY_WORKFLOWS = ["agentic-evals.yml", "ci.yml"];
+const DEFAULT_AUXILIARY_WORKFLOWS = [
+  "agentic-evals.yml", "ci.yml", "agentic-factory-full-e2e.yml",
+  "azure-deploy-dev.yml", "azure-deploy-prod.yml", "factory-scheduler-health.yml",
+];
 
 // ---------------------------------------------------------------------------
 // Repo location + safe path handling
@@ -700,7 +708,7 @@ function normalizeIssues(issues, window, policy, nowInput) {
 
   for (const issue of list) {
     if (!issue || typeof issue !== "object") continue;
-    if (issue.pull_request) continue; // gh issue list can include PRs
+    if (issue.pull_request || issue.body?.startsWith("<!-- factory-rehearsal:")) continue;
     const labels = normalizeLabels(issue.labels);
     const state = typeof issue.state === "string" ? issue.state.toLowerCase() : "";
     const createdAt = issue.createdAt || issue.created_at;
@@ -840,6 +848,11 @@ function buildMaterialView(snapshot) {
         }
       : null,
     pullRequests: snapshot.pullRequests || null,
+    delivery: snapshot.delivery ? {
+      ...snapshot.delivery,
+      // A fresh observation of the same health is not a new delivery.
+      latest: { ...snapshot.delivery.latest, "factory-scheduler-health": null },
+    } : null,
     hashes: snapshot.hashes || null,
     thresholds: (snapshot.thresholds && snapshot.thresholds.breaches
       ? snapshot.thresholds.breaches
@@ -1225,6 +1238,7 @@ function buildSnapshot(inputs) {
     workflows,
     issues: issues || null,
     pullRequests: pullRequests || null,
+    delivery: inputs.delivery || null,
     hashes: hashes || null,
     telemetry: computeTelemetryCoverage(workflows),
     thresholds: null,
@@ -1371,7 +1385,7 @@ function ghIssues(runner, window, policy, now) {
       "--limit",
       "200",
       "--json",
-      "number,state,labels,createdAt,closedAt,updatedAt",
+      "number,state,labels,createdAt,closedAt,updatedAt,body",
     ],
     "gh issue list",
   );
@@ -1396,6 +1410,102 @@ function ghPullRequests(runner) {
   return normalizePullRequests(requireRows(parsed, "gh pr list"));
 }
 
+function ghDelivery(runner, now, workflows) {
+  const read = (endpoint) => {
+    const pages = runJson(runner, ["api", "--paginate", "--slurp", `repos/{owner}/{repo}/${endpoint}`], "factory delivery inventory");
+    if (!Array.isArray(pages) || pages.length > 20) throw new Error("Unbounded factory delivery inventory");
+    return pages.flatMap((page) => requireRows(page, "factory delivery inventory"));
+  };
+  const issues = (label) => read(`issues?state=open&labels=${label}&per_page=100`).filter((issue) => !issue.pull_request);
+  const controls = issues("factory-control");
+  let mode = controls.length === 1 ? resolveFactoryModeFromLabels(controls[0].labels) : "paused";
+  const events = (number) => {
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error("Invalid factory issue identity");
+    return read(`issues/${number}/timeline?per_page=100`);
+  };
+  if (mode === "active") {
+    const activation = events(controls[0].number).filter((event) =>
+      event.event === "labeled" && event.label?.name === "factory-mode:active")
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+    if (activation?.actor?.type !== "User") mode = "paused";
+  }
+  const goals = issues(AUTONOMOUS_GOAL_LABEL);
+  const goal = goals.length === 1 && isAutonomousGoal(goals[0]) ? goals[0].number : null;
+  const observer = workflows.find((workflow) => workflow.id === "factory-scheduler-health")?.latest;
+  const age = new Date(now).getTime() - Date.parse(observer?.createdAt);
+  const scheduler = observer?.conclusion === "success" && age >= 0 && age <= SCHEDULER_HEALTH_WINDOW_MS
+    ? "observed-healthy" : "unknown";
+  const latest = Object.fromEntries(workflows.filter((item) => item.id.startsWith("azure-deploy-") ||
+    item.id === "factory-scheduler-health" || item.id === "agentic-factory-full-e2e")
+    .map((item) => [item.id, item.latest || null]));
+  if (!Number.isSafeInteger(goal) || goal <= 0) {
+    return { mode, scheduler, latest, mission: null, blocker: "missing-or-ambiguous-goal" };
+  }
+  const owned = read(`issues/${goal}/sub_issues?per_page=100`).filter((issue) => !issue.pull_request);
+  const numbers = new Set(owned.map((issue) => issue.number));
+  const legacyReady = issues("ready-for-ai-dev").filter((item) => !numbers.has(item.number)).length;
+  const stages = {};
+  const active = [];
+  const signals = { awaitingTriage: 0, advanced: 0, rehearsals: 0 };
+  let quarantined = 0;
+  let completed = 0;
+  let lastTransition = null;
+  for (const issue of owned) {
+    const names = normalizeLabels(issue.labels);
+    if (issue.body?.startsWith("<!-- factory-rehearsal:")) {
+      signals.rehearsals += 1;
+      continue;
+    }
+    if (isNonShippingIssue(issue)) {
+      if (issue.state === "open") quarantined += 1;
+      continue;
+    }
+    if (issue.body?.startsWith("<!-- factory-signal:")) {
+      signals[names.includes("needs-triage") ? "awaitingTriage" : "advanced"] += 1;
+    }
+    if (issue.state === "closed") {
+      if (issue.state_reason === "completed" && names.includes("factory:done")) {
+        completed += 1;
+        if (!lastTransition || Date.parse(issue.closed_at) > Date.parse(lastTransition.at)) {
+          lastTransition = { number: issue.number, at: issue.closed_at, stage: "factory:done" };
+        }
+      }
+      continue;
+    }
+    const state = names.filter((name) => LIFECYCLE_STATE_VALUES.includes(name) && name !== "opportunity");
+    const stage = state.length === 1 ? state[0] : state.length > 1 ? "ambiguous" : "unclassified";
+    stages[stage] = (stages[stage] || 0) + 1;
+    active.push({ number: issue.number, stage, updated: issue.updated_at });
+  }
+  // Bound per-issue reads. A comment edit is not a lifecycle transition.
+  active.sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated) || a.number - b.number);
+  const sampled = active.slice(0, 25).map(({ number, stage }) => {
+    const history = events(number);
+    const changes = history.filter((entry) => entry.event === "labeled" &&
+      isGitHubActionsBot(entry.actor) && Number.isFinite(Date.parse(entry.created_at)));
+    const event = changes.filter((entry) => entry.label?.name === stage)
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+    const audit = findManagedAuditComment(history.filter((entry) =>
+      entry.event === "commented" && isGitHubActionsBot(entry.user)), number);
+    const reason = /^- Reason: `([a-z0-9:-]{1,100})`\r?$/m.exec(audit?.body || "")?.[1] || null;
+    if (event && (!lastTransition || Date.parse(event.created_at) > Date.parse(lastTransition.at))) {
+      lastTransition = { number, stage, at: event.created_at };
+    }
+    return {
+      number, stage, reason, ageDays: event ? ageInDays(event.created_at, new Date(now)) : null,
+      enteredImplementation: changes.some((entry) => entry.label?.name === "factory:implementing"),
+      repairTransitions: changes.filter((entry) => entry.label?.name === "factory:repairing").length,
+    };
+  }).sort((a, b) => a.number - b.number);
+  const blocker = mode !== "active" ? `factory-${mode}` : stages.ambiguous ? "ambiguous-lifecycle" :
+    stages["factory:merged"] || stages["factory:deployed-dev"] ? "delivery-pending" :
+      scheduler === "unknown" ? "scheduler-unverified" : null;
+  return { mode, scheduler, latest, blocker, mission: {
+    goal, stages, legacyReady, completed, quarantined, signals, lastTransition,
+    sampled, truncated: active.length > sampled.length,
+  } };
+}
+
 /**
  * Collect run conclusions for auxiliary (non-GH-AW) Actions workflows — the
  * deterministic eval and harness/CI workflows that are `.yml`, not `*.md`
@@ -1416,7 +1526,7 @@ function ghAuxiliaryWorkflows(runner, files, window) {
       "--limit",
       "50",
       "--json",
-      "databaseId,conclusion,status,createdAt",
+      "databaseId,conclusion,status,createdAt,attempt,headSha",
     ];
     const result = runner("gh", args);
     if (
@@ -1458,6 +1568,7 @@ function ghAuxiliaryWorkflows(runner, files, window) {
       Object.assign({ workflow: id }, r),
     );
     const usage = normalizeUsage({ runs: tagged }, knownIds, window)[id];
+    const recent = tagged[0];
     out.push({
       id,
       sourcePath: path.posix.join(".github", "workflows", file),
@@ -1465,6 +1576,10 @@ function ghAuxiliaryWorkflows(runner, files, window) {
       compiled: null, // not a GH-AW compiled source
       active: true,
       kind: "actions",
+      latest: recent ? {
+        runId: recent.databaseId, attempt: recent.attempt, headSha: recent.headSha,
+        createdAt: recent.createdAt, conclusion: recent.conclusion || null, status: recent.status,
+      } : null,
       perRunCreditCap: null,
       perDayCreditCap: null,
       safeOutputs: [],
@@ -1610,6 +1725,7 @@ function collect(options) {
   );
   const issues = ghIssues(runner, window, policy, now);
   const pullRequests = ghPullRequests(runner);
+  const delivery = ghDelivery(runner, now, auxiliaryWorkflows);
   const hashes = computeSourceHashes(repoRoot, inventory);
 
   const reportIssues = ghReportIssues(runner, titlePrefix);
@@ -1631,6 +1747,7 @@ function collect(options) {
     status,
     usage,
     auxiliaryWorkflows,
+    delivery,
     issues,
     pullRequests,
     hashes,
@@ -1813,6 +1930,7 @@ module.exports = {
   countRepeatedFailures,
   normalizeIssues,
   normalizePullRequests,
+  ghDelivery,
   buildMaterialView,
   stableStringify,
   computeMaterialHash,

@@ -59,6 +59,7 @@ interface Collector {
     now: Date | string,
   ): Record<string, unknown>;
   normalizePullRequests(prs: unknown): Record<string, unknown>;
+  ghDelivery(runner: Runner, now: Date, workflows: object[]): Record<string, unknown>;
   computeTelemetryCoverage(
     workflows: unknown[],
   ): Record<string, number | null>;
@@ -156,6 +157,7 @@ function fakeRunner(overrides: {
       return overrides.version ?? { status: 0, stdout: `${pinnedVersionBanner}\n`, stderr: "" };
     }
     if (joined.includes("aw status")) return json(overrides.status ?? fixtures.status);
+    if (args[0] === "api") return json([[]]);
     if (joined.includes("aw logs")) {
       expect(args).toContain("--exclude-staged");
       expect(args).toContain("--timeout");
@@ -177,6 +179,55 @@ function fakeRunner(overrides: {
     throw new Error(`unexpected gh command in test: ${joined}`);
   };
 }
+
+describe("MonitorOps delivery funnel", () => {
+  it("separates mission progress, quarantined outputs, rehearsals and unrelated backlog", () => {
+    const { renderAutonomousGoal } = jest.requireActual<{ renderAutonomousGoal(): string }>("../../.github/scripts/agentic-autonomy.cjs");
+    const bot = { type: "Bot", login: "github-actions[bot]" };
+    const goal = {
+      number: 7, body: renderAutonomousGoal(), user: bot, state: "open", title: policy.autonomy.goalTitle,
+      milestone: { title: policy.autonomy.milestone }, labels: ["factory:autonomous-goal"],
+    };
+    const items = [
+      { number: 8, state: "open", labels: ["factory:deployed-dev"] },
+      { number: 9, state: "open", labels: ["needs-triage"], body: "<!-- factory-signal:v1 deploy-failure -->" },
+      { number: 10, state: "open", labels: ["needs-rubber-duck"], body: "> <!-- gh-aw-threat-detected -->" },
+      { number: 11, state: "closed", labels: ["report"], body: "<!-- factory-rehearsal:v1 test -->" },
+    ];
+    const runner: Runner = (_cmd, args) => {
+      const route = args.at(-1)!;
+      const rows = route.includes("labels=factory-control") ? [{ number: 1, labels: ["factory-mode:active"] }] :
+        route.includes("labels=factory:autonomous-goal") ? [goal] :
+          route.includes("sub_issues") ? items :
+            route.includes("labels=ready-for-ai-dev") ? [{ number: 100 }] :
+              route.includes("/1/timeline") ? [{ event: "labeled", label: { name: "factory-mode:active" }, actor: { type: "User" }, created_at: fixtures.now }] :
+                route.includes("/8/timeline") ? [
+                  { event: "labeled", label: { name: "factory:deployed-dev" }, actor: bot, created_at: fixtures.now },
+                  { event: "commented", user: bot, body: "<!-- agentic-lifecycle-reconciler:v1 issue=8 -->\n- Reason: `dev-evidence-verified`" },
+                ] : [];
+      return { status: 0, stdout: JSON.stringify([rows]), stderr: "" };
+    };
+    const latest = { conclusion: "success", createdAt: fixtures.now };
+    const workflows = [{ id: "factory-scheduler-health", latest }];
+    const delivery = collector.ghDelivery(runner, new Date(fixtures.now), workflows);
+    expect(delivery).toMatchObject({
+      mode: "active", scheduler: "observed-healthy", blocker: "delivery-pending",
+      mission: {
+        goal: 7, legacyReady: 1, completed: 0, quarantined: 1,
+        signals: { awaitingTriage: 1, advanced: 0, rehearsals: 1 },
+        stages: { "factory:deployed-dev": 1, "needs-triage": 1 },
+        lastTransition: { number: 8, stage: "factory:deployed-dev" },
+      },
+    });
+    const stale = collector.ghDelivery(runner, new Date(Date.parse(fixtures.now) + 7_200_001), workflows);
+    expect(stale.scheduler).toBe("unknown");
+    expect(collector.computeMaterialHash({ delivery })).toEqual(collector.computeMaterialHash({
+      delivery: { ...delivery, latest: { "factory-scheduler-health": { ...latest, runId: 23 } } },
+    }));
+    expect(JSON.stringify(delivery)).toContain("dev-evidence-verified");
+    expect(collector.computeMaterialHash({ delivery })).not.toBe(collector.computeMaterialHash({ delivery: stale }));
+  });
+});
 
 describe("MonitorOps collector — explicit UTC windows", () => {
   it("daily window is the last 24 full hours ending at the run start", () => {

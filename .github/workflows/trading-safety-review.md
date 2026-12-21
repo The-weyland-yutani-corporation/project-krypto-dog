@@ -2,7 +2,9 @@
 description: Trading and guardrail safety review for risky changes.
 run-name: "${{ inputs.correlation_id || 'Trading Safety Review' }}"
 concurrency:
-  group: trading-safety-review-${{ inputs.head_sha || github.event.pull_request.number || github.event.issue.number || inputs.target || github.ref }}
+  # Filtered events must reach the native skipped-job inventory, not cancel another run.
+  group: trading-safety-review-${{ inputs.head_sha || github.event.pull_request.number || github.event.issue.number || inputs.target || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'trading-safety' && github.run_id || 'review' }}
+  job-discriminator: ${{ github.run_id }}
   cancel-in-progress: true
 on:
   bots: ["github-actions[bot]"]
@@ -22,6 +24,7 @@ on:
         type: string
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+    names: [trading-safety]
     paths:
       - "src/trading/**"
       - "src/tools/**"

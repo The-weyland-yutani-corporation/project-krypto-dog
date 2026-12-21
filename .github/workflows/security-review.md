@@ -2,7 +2,9 @@
 description: Security review for PRs and labeled issues.
 run-name: "${{ inputs.correlation_id || 'Security Review' }}"
 concurrency:
-  group: security-review-${{ inputs.head_sha || github.event.pull_request.number || github.event.issue.number || inputs.target || github.ref }}
+  # Filtered events must reach the native skipped-job inventory, not cancel another run.
+  group: security-review-${{ inputs.head_sha || github.event.pull_request.number || github.event.issue.number || inputs.target || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'security-review' && github.run_id || 'review' }}
+  job-discriminator: ${{ github.run_id }}
   cancel-in-progress: true
 on:
   bots: ["github-actions[bot]"]
@@ -21,11 +23,19 @@ on:
         required: false
         type: string
   pull_request:
-    types: [labeled]
+    types: [labeled, synchronize]
     names: [security-review]
   issues:
     types: [labeled]
     names: [security-review]
+if: >-
+  github.event_name != 'pull_request' || github.event.action == 'labeled' ||
+  (github.event.action == 'synchronize' && !github.event.pull_request.draft &&
+   github.event.pull_request.base.ref == github.event.repository.default_branch &&
+   contains(github.event.pull_request.labels.*.name, 'security-review') &&
+   !contains(github.event.pull_request.labels.*.name, 'agentic-automerge') &&
+   !contains(github.event.pull_request.labels.*.name, 'blocked') &&
+   !contains(github.event.pull_request.labels.*.name, 'self-heal-exhausted'))
 permissions:
   contents: read
   issues: read
@@ -34,6 +44,7 @@ permissions:
   copilot-requests: write
 imports:
   - .github/agents/security-reviewer.md
+  - .github/workflows/shared/review-context.md
 tools:
   github:
     mode: gh-proxy
@@ -44,8 +55,6 @@ safe-outputs:
     target: "*"
     max: 1
     hide-older-comments: true
-  threat-detection:
-    continue-on-error: false
   jobs:
     create-pr-check:
       description: Create the Security review check on the reviewed PR head.
@@ -211,6 +220,7 @@ pre-agent-steps:
     if: ${{ github.event.pull_request || (github.event_name == 'workflow_dispatch' && inputs.head_sha != '') }}
     env:
       TRUSTED_WORKFLOW_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+      REVIEW_CONTEXT_PR: ${{ github.event.pull_request.number || inputs.target }}
     run: |
       if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -f "${RUNNER_TEMP}/restore-review-instructions.cjs" ]; then
         node "${RUNNER_TEMP}/restore-review-instructions.cjs"

@@ -6,7 +6,7 @@ const { promisify } = require("node:util");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  validateBinding, loadLatestDevelopmentReceipt,
+  validateBinding, loadLatestDevelopmentReceipt, inspectProductionDelivery, SCHEDULER_HEALTH_WINDOW_MS,
   assertProductionFactoryMode, assertPromotionActor, loadDeployedProductionReceipt,
   loadVerifiedPromotionReceipt, promotionReference, productionAuthorization, productionReportExpectations,
 } = require("./production-evidence.cjs");
@@ -213,6 +213,69 @@ async function resolvePromotionAuthority({ github, core, owner, repo, env, execu
   verifyBinding(fresh, binding, env);
   verifyRuntime(fresh, binding, context, "paper", "Schedule", generation);
   return { ...authority, previous: promotionReference(receipt) };
+}
+
+// This is observation only. It neither starts a job nor grants promotion.
+async function observePaperScheduler({ github, owner, repo, env, execute }) {
+  const context = resourceContext(env);
+  const command = commandRunner(execute);
+  const read = async (args) => JSON.parse(await command("az", args, "Production scheduler readback"));
+  const snapshot = await readSnapshot(context, read);
+  const releaseSha = nonsecretValue(container(snapshot.TARGET_SMOKE_JOB_NAME), "RELEASE_SHA");
+  const delivery = await inspectProductionDelivery({
+    github, owner, repo, releaseSha, repositoryId: Number(env.GITHUB_REPOSITORY_ID),
+  });
+  assert.equal(delivery.state, "success", "The deployed release lacks verified paper evidence.");
+  const { release, evidence, runId, runAttempt } = delivery.receipt;
+  const verify = (current) => {
+    verifyBinding(current, release.binding, env);
+    verifyRuntime(current, release.binding, context, "paper", "Schedule", evidence.scheduleGeneration);
+  };
+  verify(snapshot);
+  const rule = await read(["rest", "--method", "get", "--url",
+    `https://management.azure.com/subscriptions/${context.subscription}/resourceGroups/${context.group}` +
+      `/providers/Microsoft.Insights/scheduledQueryRules/alert-${context.names.PROD_HOURLY_JOB_NAME}-missing-success?api-version=2023-12-01`,
+    "--subscription", context.subscription, "--output", "json"]);
+  const enabled = Date.parse(evidence.scheduled.scheduledExecution.scheduleEnabledAt);
+  const floor = Number(rule.properties?.actions?.customProperties?.scheduleEnabledAtUnixSeconds) * 1000;
+  assert(rule.properties?.enabled === true && rule.properties.skipQueryValidation === false &&
+    Array.isArray(rule.properties.actions?.actionGroups) && rule.properties.actions.actionGroups.length &&
+    floor >= evidence.scheduleGeneration * 1000 && floor <= enabled && enabled <= Date.now(),
+  "Missing-success monitoring is not armed for this schedule.");
+  const server = required(env.POSTGRES_SERVER_NAME, /^[a-z][a-z0-9-]{0,62}$/, "Production PostgreSQL server");
+  const serverId = `/subscriptions/${context.subscription}/resourceGroups/${context.group}` +
+    `/providers/Microsoft.DBforPostgreSQL/flexibleServers/${server}`;
+  const database = await read(["rest", "--method", "get", "--url",
+    `https://management.azure.com${serverId}?api-version=2024-08-01`, "--subscription", context.subscription, "--output", "json"]);
+  assert(database.id?.toLowerCase() === serverId.toLowerCase() && ["Ready", "Stopped"].includes(database.properties?.state),
+    "Production PostgreSQL readiness is unverified.");
+  // A historical success must not mask a database that has since stopped.
+  let state = database.properties.state === "Stopped" ? "database-stopped" : "healthy";
+  for (const key of ["PROD_HOURLY_JOB_NAME", "PROD_DAILY_JOB_NAME"]) {
+    if (state === "database-stopped") break;
+    const executions = await readJobExecutions(context.id(key), read);
+    const latest = executions.map(({ properties }) => {
+      const start = Date.parse(properties.startTime);
+      assert(Number.isFinite(start) && start <= Date.now(), "Incomplete scheduler execution time.");
+      return { start, end: Date.parse(properties.endTime), status: properties.status };
+    }).filter((item) => item.start >= enabled).sort((a, b) => b.start - a.start);
+    const terminal = latest.find((item) => !["Running", "Processing", "Pending"].includes(item.status));
+    if (terminal && terminal.status !== "Succeeded") {
+      assert(["Failed", "Stopped", "Cancelled", "Canceled"].includes(terminal.status), "Unknown scheduler execution state.");
+      state = key === "PROD_HOURLY_JOB_NAME" ? "hourly-failed" : "daily-failed";
+      break;
+    }
+    if (terminal) assert(terminal.end >= terminal.start && terminal.end <= Date.now(), "Incomplete scheduler result.");
+    if (key === "PROD_HOURLY_JOB_NAME" && (!terminal || Date.now() - terminal.end > SCHEDULER_HEALTH_WINDOW_MS)) {
+      state = "hourly-missing";
+      break;
+    }
+  }
+  verify(await readSnapshot(context, read));
+  return {
+    state, releaseSha, productionRunId: runId, productionAttempt: runAttempt,
+    generation: evidence.scheduleGeneration, observedAt: new Date().toISOString(),
+  };
 }
 
 function readJson(file, limit = 1_048_576) {
@@ -887,6 +950,7 @@ function describeProductionRecovery(env) {
 }
 
 module.exports = {
+  observePaperScheduler,
   resolvePromotionAuthority, runProductionPromotion, nonsecretValue, verifyBinding, verifyRuntime,
   captureProductionRecovery, createRecoveryIntent, validateRecoveryReceipt,
   runProductionRecovery, releaseRecoveredProductionFence, describeProductionRecovery,

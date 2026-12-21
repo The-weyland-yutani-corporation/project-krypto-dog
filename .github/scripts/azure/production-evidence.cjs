@@ -8,6 +8,8 @@ const { validateProductionReport } = require("./lib/production-report.cjs");
 
 const RELEASE_WORKFLOW = "azure-deploy-prod.yml";
 const DEVELOPMENT_WORKFLOW = "azure-deploy-dev.yml";
+// The independently provisioned hourly absence alert uses the same window.
+const SCHEDULER_HEALTH_WINDOW_MS = 2 * 60 * 60 * 1000;
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const EXECUTION = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -1027,6 +1029,7 @@ async function inspectDevelopmentDelivery({ github, owner, repo, repositoryId, r
 }
 
 module.exports = {
+  SCHEDULER_HEALTH_WINDOW_MS,
   RELEASE_WORKFLOW, RELEASE_JOBS, DEVELOPMENT_WORKFLOW, DEVELOPMENT_JOBS,
   DEVELOPMENT_PUBLISHER, DEVELOPMENT_RECEIPT_PUBLISHER, DEVELOPMENT_ROLLBACK,
   receiptName, validateBinding, baseReceipt, createReleaseReceipt, createDevelopmentReceipt,

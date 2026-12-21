@@ -2,16 +2,23 @@ name: CI
 run-name: ${{ inputs.correlation_id || github.workflow }}
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       head_sha:
         description: Exact pull request head to validate
-        required: false
+        required: true
         type: string
       correlation_id:
         description: Reconciler run correlation
-        required: false
+        required: true
         type: string
+    outputs:
+      quality:
+        description: Quality, exact-head harness and independent scenario result
+        value: ${{ jobs.quality.result == 'success' && jobs.harness-integrity.result == 'success' && jobs.held-out.result == 'success' && 'success' || 'failure' }}
+      postgres:
+        description: PostgreSQL migration and execution result
+        value: ${{ jobs.postgres.result }}
   push:
     branches:
       - main
@@ -42,9 +49,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.head_sha || github.sha }}
+          persist-credentials: false
 
       - name: Verify dispatched head
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.head_sha != '' }}
+        if: inputs.head_sha != ''
         env:
           EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}
         run: test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD_SHA}"
@@ -156,9 +164,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.head_sha || github.sha }}
+          persist-credentials: false
 
       - name: Verify dispatched migration head
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.head_sha != '' }}
+        if: inputs.head_sha != ''
         env:
           EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}
         run: test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD_SHA}"
@@ -198,51 +207,6 @@ jobs:
           npm run db:generate
           test -z "$(git status --porcelain -- drizzle)"
 
-  publish-dispatched-evidence:
-    name: Publish dispatched head evidence
-    needs: [quality, postgres]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.head_sha != '' }}
-    runs-on: ubuntu-latest
-    permissions:
-      checks: write
-    steps:
-      - name: Bind CI results to the validated PR head
-        uses: actions/github-script@v9
-        env:
-          EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}
-          QUALITY_RESULT: ${{ needs.quality.result }}
-          POSTGRES_RESULT: ${{ needs.postgres.result }}
-        with:
-          script: |
-            const sha = process.env.EXPECTED_HEAD_SHA;
-            if (!/^[0-9a-f]{40}$/.test(sha || "")) {
-              throw new Error("Expected an exact validated commit SHA.");
-            }
-            const checks = [];
-            for (const [name, result] of [
-              ["Quality and evidence gates", process.env.QUALITY_RESULT],
-              ["PostgreSQL migrations and execution", process.env.POSTGRES_RESULT],
-            ]) {
-              const { data: published } = await github.rest.checks.create({
-                ...context.repo, name, head_sha: sha, status: "completed",
-                conclusion: result === "success" ? "success" : "failure",
-                details_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-                output: { title: `${name}: ${result}`, summary: `Trusted CI dispatch validated commit ${sha}. Job result: ${result}.` },
-              });
-              checks.push({ id: published.id, name, conclusion: published.conclusion });
-            }
-            require("node:fs").writeFileSync(require("node:path").join(process.env.RUNNER_TEMP, "receipt.json"), JSON.stringify({
-              schemaVersion: 1, runId: context.runId,
-              runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT), headSha: sha, checks,
-            }));
-      - name: Preserve trusted CI receipt
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: factory-receipt-${{ inputs.head_sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/receipt.json
-          if-no-files-found: error
-          retention-days: 7
-
   harness-integrity:
     name: Harness integrity
     runs-on: ubuntu-latest
@@ -256,6 +220,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify the dispatched harness revision
+        if: inputs.head_sha != ''
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD_SHA}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -276,6 +249,50 @@ jobs:
       - name: Check harness integrity
         run: npm run harness:check
 
+  held-out:
+    name: Isolated factory scenarios
+    # Native PRs exercise the container; only the trusted caller publishes evidence.
+    if: inputs.head_sha != '' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    cache-mode: none
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the test runtime from trusted dependencies only
+        run: docker build --target deps -t factory-scenarios:trusted .
+      - name: Challenge proposed controllers with the trusted suite and routing corpus
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "${EXPECTED_HEAD_SHA}" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git cat-file -t "${EXPECTED_HEAD_SHA}")" = commit
+          suite="$(mktemp -d "${RUNNER_TEMP}/factory-scenarios.XXXXXXXX")"
+          chmod 755 "${suite}"
+          git archive HEAD -- tests src scripts evals .github/workflows package.json tsconfig.json jest.config.ts \
+            | tar -xf - -C "${suite}"
+          # Only regular blobs from these two paths may enter the read-only fixture tree.
+          git ls-tree -r "${EXPECTED_HEAD_SHA}" -- .github/scripts .github/agentic-policy.json \
+            | awk '$1 !~ /^100(644|755)$/ || $2 != "blob" {exit 1} END {if (!NR) exit 1}'
+          git archive "${EXPECTED_HEAD_SHA}" -- .github/scripts .github/agentic-policy.json \
+            | tar -xf - -C "${suite}" --no-same-owner --no-same-permissions
+          docker run --rm --network none --read-only --user node --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+            --mount "type=bind,source=${suite},target=/app/suite,readonly" \
+            --workdir /app/suite factory-scenarios:trusted sh -ec '
+              node --import tsx scripts/run-agentic-evals.ts --check
+              node /app/node_modules/jest/bin/jest.js --runInBand --runTestsByPath \
+                tests/agentic-sdlc/autonomous-delivery.test.ts \
+                tests/agentic-sdlc/autonomous-evidence.test.ts \
+                tests/agentic-sdlc/issue-closure.test.ts
+            '
+
   docker-validate:
     name: Docker image target validation
     runs-on: ubuntu-latest
@@ -289,6 +306,8 @@ jobs:
           # actual merge-base/previous commit rather than a shallow clone's
           # single commit.
           fetch-depth: 0
+          ref: ${{ inputs.head_sha || github.sha }}
+          persist-credentials: false
 
       - name: Determine whether this change is docs-only
         id: changed

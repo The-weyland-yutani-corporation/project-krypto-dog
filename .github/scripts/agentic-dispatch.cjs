@@ -30,6 +30,20 @@ function isControllerDispatchedRun(run, { pullNumber, headSha, workflow, default
     isGitHubActionsBot(run.actor) && isGitHubActionsBot(run.triggering_actor));
 }
 
+async function listControllerRuns({ github, owner, repo, defaultBranch, workflow, pullNumber, pullCreatedAt, headSha }) {
+  if (!Number.isFinite(Date.parse(pullCreatedAt))) throw new Error("Missing native PR creation time.");
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    owner, repo, workflow_id: workflow, branch: defaultBranch, event: "workflow_dispatch",
+    created: `>=${pullCreatedAt}`, per_page: 100,
+  });
+  if (!Array.isArray(data.workflow_runs) || data.workflow_runs.length !== data.total_count || data.total_count > 100) {
+    throw new Error(`Incomplete controller dispatch history for ${workflow} on PR #${pullNumber}.`);
+  }
+  return data.workflow_runs
+    .filter((run) => isControllerDispatchedRun(run, { pullNumber, headSha, workflow, defaultBranch }))
+    .sort((left, right) => right.id - left.id);
+}
+
 async function verifyControllerDispatch({ github, owner, repo, run, defaultBranch, pullNumber, headSha, workflow }) {
   if (!isControllerDispatchedRun(run, { defaultBranch, pullNumber, headSha, workflow })) return false;
   const record = parseDispatchCorrelation(run.display_title);
@@ -52,4 +66,4 @@ async function verifyControllerDispatch({ github, owner, repo, run, defaultBranc
   return matching.length === 1 && Object.entries(record).every(([key, value]) => matching[0][key] === value);
 }
 
-module.exports = { createDispatchRecord, parseDispatchCorrelation, isControllerDispatchedRun, verifyControllerDispatch };
+module.exports = { createDispatchRecord, parseDispatchCorrelation, isControllerDispatchedRun, listControllerRuns, verifyControllerDispatch };

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parse } from "yaml";
 
 const root = path.resolve(__dirname, "../..");
 
@@ -164,6 +165,33 @@ describe("agentic SDLC workflow contracts", () => {
     expect(lifecycleWorkflow).not.toMatch(/^\s+status:/m);
   });
 
+  it("runs automatic access and scheduler checks without admitting the queue writer", () => {
+    const workflow = parse(queueWorkflow);
+    const preflight = workflow.jobs.preflight;
+    const writer = workflow.jobs["run-queue-controller"];
+    const canWrite = new Function("github", "inputs", "cancelled", `return (${writer.if});`);
+    const canCheck = new Function("github", `return (${preflight.if});`);
+    const run = {
+      path: ".github/workflows/factory-scheduler-health.yml", head_repository: { id: 3 },
+      head_sha: "abc", conclusion: "success",
+    };
+    const event = { ref: "refs/heads/main", sha: "abc", event: { repository: { id: 3 }, workflow_run: run } };
+    expect(workflow.on.workflow_run.workflows).toEqual(["Factory Scheduler Health"]);
+    expect(Object.values(preflight.permissions)).not.toContain("write");
+    for (const event_name of ["push", "workflow_run"]) {
+      expect(canCheck({ ...event, event_name })).toBe(true);
+      expect(canWrite({ ...event, event_name }, {}, () => false)).toBe(false);
+    }
+    for (const change of [{ head_sha: "stale" }, { conclusion: "failure" }, { head_repository: { id: 4 } }]) {
+      expect(canCheck({ ...event, event_name: "workflow_run",
+        event: { ...event.event, workflow_run: { ...run, ...change } } })).toBe(false);
+    }
+    const dispatch = { ...event, event_name: "workflow_dispatch" };
+    expect(canWrite(dispatch, { preflight_only: true }, () => false)).toBe(false);
+    expect(canWrite(dispatch, { preflight_only: false }, () => false)).toBe(true);
+    expect(canWrite({ ...event, event_name: "schedule" }, {}, () => false)).toBe(true);
+  });
+
   it("binds lifecycle assignment provenance to the human-governed stable actor ID", () => {
     expect(lifecycleWorkflow).toContain(".github/agentic-policy.json");
     expect(lifecycleWorkflow).toContain(
@@ -246,6 +274,72 @@ describe("agentic SDLC workflow contracts", () => {
   });
 
   it.each([
+    ["security-review", "security-review"],
+    ["qa-test-plan", "needs-qa"],
+    ["trading-safety-review", "trading-safety"],
+  ])("keeps skipped labels from cancelling the requested %s review before activation", (id, label) => {
+    const compiled = parse(read(`.github/workflows/${id}.lock.yml`));
+    expect(compiled.concurrency.group).toContain(`github.event.label.name != '${label}' && github.run_id || 'review'`);
+    expect(compiled.jobs.activation.if).toContain(`github.event.label.name == '${label}'`);
+    expect(compiled.jobs.conclusion.concurrency.group).toContain("github.run_id");
+  });
+
+  it.each([
+    ["qa-test-plan", "needs-qa"],
+    ["security-review", "security-review"],
+  ])("refreshes %s only for an eligible, already requested maintenance PR", (id, label) => {
+    const compiled = parse(read(`.github/workflows/${id}.lock.yml`));
+    expect(compiled.on.pull_request.types).toContain("synchronize");
+    const condition = compiled.jobs.pre_activation.if.replaceAll("labels.*.name", "labels");
+    const eligible = new Function("github", "contains", `return (${condition});`);
+    const run = (labels: string[], draft = false, repo = 1) => eligible({
+      event_name: "pull_request", repository_id: 1,
+      event: { action: "synchronize", repository: { default_branch: "main" },
+        pull_request: { head: { repo: { id: repo } }, base: { ref: "main" }, draft, labels } },
+    }, (items: string[], name: string) => items.includes(name));
+    expect(run([label])).toBe(true);
+    expect(run([])).toBe(false);
+    expect(run([label], true)).toBe(false);
+    expect(run([label], false, 2)).toBe(false);
+    for (const hold of ["blocked", "self-heal-exhausted", "agentic-automerge"]) {
+      expect(run([label, hold])).toBe(false);
+    }
+  });
+
+  it("waits for successful native CI on the maintenance head and rejects stale or partial evidence", async () => {
+    const compiled = parse(read(".github/workflows/qa-test-plan.lock.yml"));
+    const step = compiled.jobs.agent.steps.find((s: { name: string }) => s.name === "Wait for current maintenance PR CI");
+    const execute = new Function("github", "context", "core", "setTimeout", `return (async () => { ${step.with.script} })();`);
+    const pr = { number: 8, head: { sha: "abc" }, base: { sha: "def" }, state: "open", draft: false, labels: [{ name: "needs-qa" }] };
+    const run = { id: 42, event: "pull_request", path: ".github/workflows/ci.yml", run_attempt: 2,
+      head_sha: "abc", head_repository: { id: 3 }, pull_requests: [pr], status: "completed", conclusion: "success" };
+    const policy = read(".github/agentic-policy.json");
+    const { merge } = JSON.parse(policy);
+    const jobs = merge.requiredContexts.filter((name: string) => name !== merge.reviewCheck).map((name: string) =>
+      ({ name, run_id: 42, run_attempt: 2, head_sha: "abc", status: "completed", conclusion: "success" }));
+    const actions = {
+      listWorkflowRuns: jest.fn().mockResolvedValueOnce({ data: { total_count: 0, workflow_runs: [] } })
+        .mockResolvedValue({ data: { total_count: 1, workflow_runs: [run] } }),
+      listJobsForWorkflowRunAttempt: jest.fn().mockResolvedValue({ data: { total_count: jobs.length, jobs } }),
+    };
+    const pulls = { get: jest.fn().mockResolvedValue({ data: pr }) };
+    const repos = { getContent: jest.fn().mockResolvedValue({ data: { content: Buffer.from(policy).toString("base64") } }) };
+    const check = () => execute({ rest: { actions, pulls, repos } },
+      { payload: { pull_request: pr, repository: { id: 3 } }, repo: { owner: "o", repo: "r" } },
+      { info: jest.fn() }, (done: () => void) => done());
+    await expect(check()).resolves.toBeUndefined();
+    expect(actions.listWorkflowRuns).toHaveBeenCalledTimes(2);
+    pulls.get.mockResolvedValueOnce({ data: { ...pr, head: { sha: "new" } } });
+    await expect(check()).rejects.toThrow("PR changed");
+    jobs[0].run_attempt = 1;
+    await expect(check()).rejects.toThrow("exact-head CI jobs");
+    run.conclusion = "failure";
+    await expect(check()).rejects.toThrow("did not pass");
+    run.head_sha = "old";
+    await expect(check()).rejects.toThrow("Timed out");
+  });
+
+  it.each([
     ["code", codeReview],
     ["security", securityReview],
     ["trading safety", tradingSafetyReview],
@@ -294,9 +388,7 @@ describe("agentic SDLC workflow contracts", () => {
     expect(ci).toContain("correlation_id:");
     expect(ci).toContain("head_sha:");
     expect(ci).toContain("Verify dispatched head");
-    expect(ci).toContain(
-      "github.event_name == 'workflow_dispatch' && inputs.head_sha != ''",
-    );
+    expect(ci).toContain("if: inputs.head_sha != ''");
     for (const workflow of [
       codeReview,
       qaReview,
@@ -317,7 +409,6 @@ describe("agentic SDLC workflow contracts", () => {
       expect(workflow).toContain(
         "needs.detection.outputs.detection_success == 'true'",
       );
-      expect(workflow).toContain("continue-on-error: false");
     }
     expect(selfHeal).toContain("correlation_id:");
     expect(selfHeal).toContain("head_sha:");
@@ -325,6 +416,21 @@ describe("agentic SDLC workflow contracts", () => {
     expect(selfHeal).toContain("Restore trusted agent instructions");
     expect(selfHeal).toContain("Verify dispatched PR head");
   });
+
+  it.each(["code-review", "qa-test-plan", "security-review", "trading-safety-review"])(
+    "requires strict detection in the compiled %s before publishing a verdict", (id) => {
+      const { jobs } = parse(read(`.github/workflows/${id}.lock.yml`));
+      const steps = jobs.detection.steps.filter(
+        (step: { env?: Record<string, string> }) => step.env?.GH_AW_DETECTION_CONTINUE_ON_ERROR !== undefined,
+      );
+      expect(steps.length).toBeGreaterThan(0);
+      for (const step of steps) expect(step.env.GH_AW_DETECTION_CONTINUE_ON_ERROR).toBe("false");
+      expect(jobs.detection["continue-on-error"]).not.toBe(true);
+      expect(jobs.create_pr_check.if).toContain("needs.detection.result == 'success'");
+      expect(jobs.create_pr_check.if).toContain("needs.detection.outputs.detection_success == 'true'");
+      expect(jobs.safe_outputs.if).toContain("needs.detection.result == 'success'");
+    },
+  );
 
   // gh-aw skips its PR checkout on workflow_dispatch ("No pull request context
   // available"), so the agent workspace stays on the default branch. A guard that
@@ -359,6 +465,39 @@ describe("agentic SDLC workflow contracts", () => {
     expect(devDeploy).toContain('context: "Dev deployment evidence"');
     expect(devDeploy).toContain('environment: "development"');
     expect(devDeploy).toContain("production_environment: false");
+  });
+
+  it("isolates dispatched PR validation from the workflow that triggers Azure releases", () => {
+    const wrapper = parse(read(".github/workflows/agentic-ci.yml"));
+    const shared = parse(ci);
+    expect(Object.keys(wrapper.on)).toEqual(["workflow_dispatch"]);
+    expect(wrapper.jobs.validate.uses).toBe("./.github/workflows/ci.yml");
+    expect(wrapper.jobs.validate.with.head_sha).toBe("${{ inputs.head_sha }}");
+    expect(wrapper["cache-mode"]).toBe("read");
+    expect(shared.jobs["held-out"]["cache-mode"]).toBe("none");
+    const independent = shared.jobs["held-out"].steps;
+    expect(independent[0].with.ref).toBe("${{ github.workflow_sha }}");
+    expect(independent.at(-1).run).toContain("docker run --rm --network none --read-only --user node");
+    expect(independent.at(-1).run).toContain("target=/app/suite,readonly");
+    expect(shared.on).toHaveProperty("workflow_call");
+    expect(shared.on).not.toHaveProperty("workflow_dispatch");
+    expect(parse(devDeploy).on.workflow_run.workflows).toEqual([shared.name]);
+    expect(wrapper.name).not.toEqual(shared.name);
+    const producer = wrapper.jobs["publish-dispatched-evidence"];
+    expect(producer.needs).toBe("validate");
+    expect(producer.steps[0].env.QUALITY_RESULT).toBe("${{ needs.validate.outputs.quality }}");
+    expect(producer.steps[0].env.POSTGRES_RESULT).toBe("${{ needs.validate.outputs.postgres }}");
+    expect(producer.steps[1].with.name).toBe("factory-receipt-${{ inputs.head_sha }}-${{ github.run_attempt }}");
+    expect(shared.jobs["publish-dispatched-evidence"]).toBeUndefined();
+    for (const job of ["quality", "postgres", "harness-integrity"]) {
+      const gate = shared.jobs[job].steps.find((step: { name: string }) => step.name?.startsWith("Verify dispatched") || step.name?.startsWith("Verify the dispatched"));
+      expect(gate.if).toBe("inputs.head_sha != ''");
+      expect(gate.run).toContain('test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD_SHA}"');
+    }
+    for (const job of ["held-out", "harness-integrity"]) {
+      expect(shared.on.workflow_call.outputs.quality.value).toContain(`jobs.${job}.result == 'success'`);
+      expect(shared.jobs[job].permissions).toEqual({ contents: "read" });
+    }
   });
 
   it("gates automatic disabled production releases on verified development and factory activation", () => {
