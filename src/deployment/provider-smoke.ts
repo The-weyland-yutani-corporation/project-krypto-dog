@@ -131,13 +131,13 @@ export async function smokeCoinbase(): Promise<
   const provider = getMarketDataProvider();
   const [spotPrice, candles] = await Promise.all([
     provider.getEthSpotPrice(),
-    provider.getEthFourHourCandles(2),
+    provider.getEthFourHourCandles(100),
   ]);
   if (!Number.isFinite(spotPrice) || spotPrice <= 0) {
     throw new Error("Coinbase returned an invalid ETH spot price.");
   }
-  if (candles.length !== 2) {
-    throw new Error("Coinbase did not return two complete four-hour candles.");
+  if (candles.length !== 100) {
+    throw new Error("Coinbase did not return 100 complete four-hour candles.");
   }
   return {
     latencyMs: Date.now() - startedAt,

@@ -1,3 +1,5 @@
+import { smokeCoinbase } from "@/deployment/provider-smoke";
+import { createFixtureMarketDataProvider, setMarketDataProvider } from "@/lib/market-data-provider";
 import {
   cronSecretBinding,
   extractSessionCookie,
@@ -6,6 +8,18 @@ import {
   validateReleaseSha,
   validateTargetBaseUrl,
 } from "@/deployment/target-smoke";
+
+it("requires the runtime history length and reports the actual complete candle count", async () => {
+  const provider = createFixtureMarketDataProvider(Array(101).fill(2000));
+  const restore = setMarketDataProvider(provider);
+  try {
+    await expect(smokeCoinbase()).resolves.toMatchObject({ completeCandleCount: 100 });
+    provider.getEthFourHourCandles = createFixtureMarketDataProvider(Array(99).fill(2000)).getEthFourHourCandles;
+    await expect(smokeCoinbase()).rejects.toThrow("100 complete");
+  } finally {
+    restore();
+  }
+});
 
 const TEST_RELEASE_SHA = "c0e4ed2724a9880d5a5dfcdf954490f2d86e8e2f";
 const TEST_IMAGE_DIGEST =

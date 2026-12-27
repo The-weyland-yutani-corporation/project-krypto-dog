@@ -171,9 +171,9 @@ describe("coinbase market data provider", () => {
     });
   });
 
-  it("rejects an internal candle gap instead of aggregating across it", async () => {
+  it.each([0, 3, 4, 5, 6])("never recovers boundary or latest bucket hour %i", async (offset) => {
     const windowStart = Date.parse("2026-07-14T04:00:00.000Z") / 1000;
-    const missingTimestamp = windowStart + ONE_HOUR_SECONDS;
+    const missingTimestamp = windowStart + offset * ONE_HOUR_SECONDS;
     const fetchMock = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
       .mockImplementation(async (input) =>
@@ -187,6 +187,71 @@ describe("coinbase market data provider", () => {
 
     await expect(provider.getEthFourHourCandles(2)).rejects.toMatchObject({
       code: "insufficient-data",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe("historical Coinbase gap", () => {
+    const start = 1797696000;
+    const bar = {
+      start: String(start), low: "1535", high: "1563.16",
+      open: "1562.4", close: "1542.86", volume: "4423.75400778",
+    };
+
+    function history(payload: unknown, missing = [1]) {
+      const native = jest.fn(async () => Response.json(payload));
+      const provider = createCoinbaseMarketDataProvider({
+        now: () => new Date("2026-12-27T16:00:00Z"),
+        maxAttempts: 1,
+        fetchImpl: async (input) => {
+          const url = inputUrl(input);
+          if (url.hostname === "api.coinbase.com") {
+            expect(url.href).toBe(
+              "https://api.coinbase.com/api/v3/brokerage/market/products/ETH-USD/candles?start=1797696000&end=1797710399&granularity=FOUR_HOUR",
+            );
+            return native();
+          }
+          const rows: number[][] = await candleResponseForUrl(url).json();
+          return Response.json(rows.flatMap(([time, ...values]) => {
+            const offset = (time - start) / ONE_HOUR_SECONDS;
+            if (missing.includes(offset)) return [];
+            if (offset < 0 || offset > 3) return [[time, ...values]];
+            return [[time, 1536, 1563, 1562, 1542.86, 100]];
+          }));
+        },
+      });
+      return { provider, native };
+    }
+
+    it.each([1, 2])("uses the whole native bar for missing hour %i", async (offset) => {
+      const { provider, native } = history({ candles: [bar] }, [offset]);
+      const candles = await provider.getEthFourHourCandles(100);
+      expect(native).toHaveBeenCalledTimes(1);
+      expect(candles).toHaveLength(100);
+      expect(candles[52]).toEqual({
+        startTime: new Date("2026-12-19T16:00:00Z"),
+        endTime: new Date("2026-12-19T20:00:00Z"),
+        low: 1535, high: 1563.16, open: 1562.4, close: 1542.86, volume: 4423.75400778,
+      });
+    });
+
+    it("rejects multiple gaps before requesting a native bar", async () => {
+      const { provider, native } = history({ candles: [bar] }, [1, 6]);
+      await expect(provider.getEthClosingPrices()).rejects.toMatchObject({ code: "insufficient-data" });
+      expect(native).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {}, { candles: [] }, { candles: [bar, bar] },
+      ...[
+        { start: String(start - 14400) }, { close: "1542.87" },
+        { low: "1537" }, { high: "1562.9" }, { open: "1570" },
+        { volume: "0" }, { volume: true }, { volume: ["1"] },
+        { low: " 1535" }, { high: "9".repeat(310) },
+      ].map((change) => ({ candles: [{ ...bar, ...change }] })),
+    ])("rejects missing, ambiguous or conflicting native evidence %#", async (payload) => {
+      const { provider } = history(payload);
+      await expect(provider.getEthClosingPrices()).rejects.toMatchObject({ code: "invalid-response" });
     });
   });
 
