@@ -814,19 +814,20 @@ async function assertNoClosingIssueReferences({ github, owner, repo, pullRequest
 }
 
 async function verifyAutonomousMergeCandidate({
-  github, owner, repo, pullRequest, core, assignmentActorNodeId, serverUrl,
+  github, evidenceClient, owner, repo, pullRequest, core, assignmentActorNodeId, serverUrl,
 }) {
+  if (!evidenceClient) throw new Error("Workflow evidence client is required for merge verification.");
   const copilotIdentity = await resolveRepositoryCopilotIdentity({
     github, owner, repo, verifyPinnedIdentity: true,
   });
   const [files, reviews, rawCheckRuns, allPullRequests] = await Promise.all([
     github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: pullRequest.number, per_page: 100 }),
     github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: pullRequest.number, per_page: 100 }),
-    github.paginate(github.rest.checks.listForRef, { owner, repo, ref: pullRequest.head.sha, filter: "all", per_page: 100 }),
+    evidenceClient.paginate(evidenceClient.rest.checks.listForRef, { owner, repo, ref: pullRequest.head.sha, filter: "all", per_page: 100 }),
     github.paginate(github.rest.pulls.list, { owner, repo, state: "all", per_page: 100 }),
   ]);
   const checkRuns = await selectTrustedCheckRuns({
-    github, owner, repo, defaultBranch: "main", serverUrl,
+    github: evidenceClient, owner, repo, defaultBranch: "main", serverUrl,
     pullNumber: pullRequest.number, pullCreatedAt: pullRequest.created_at, headSha: pullRequest.head.sha, checkRuns: rawCheckRuns,
   });
   const provenance = await verifyAgentImplementationProvenance({
@@ -841,7 +842,7 @@ async function verifyAutonomousMergeCandidate({
   });
   if (decision.state !== "success") return { valid: false, reason: decision.description };
   const evidence = await verifyTrustedReviewEvidence({
-    github, owner, repo, defaultBranch: "main", serverUrl,
+    github: evidenceClient, owner, repo, defaultBranch: "main", serverUrl,
     pullNumber: pullRequest.number, pullCreatedAt: pullRequest.created_at, headSha: pullRequest.head.sha, checkRuns,
     requiredChecks: [...AGENTIC_POLICY.requiredContexts, ...decision.requiredSpecialistChecks],
   });

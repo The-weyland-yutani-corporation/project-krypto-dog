@@ -22,11 +22,11 @@ async function readActiveMergeTarget({ github, owner, repo, pullRequest, core })
   return current;
 }
 
-async function mergeVerifiedHead({ github, evidenceClient = github, owner, repo, pullRequest, core, assignmentActorNodeId, serverUrl }) {
+async function mergeVerifiedHead({ github, evidenceClient, owner, repo, pullRequest, core, assignmentActorNodeId, serverUrl }) {
   let current = await readActiveMergeTarget({ github, owner, repo, pullRequest, core });
   if (!current) return;
   const authorization = await require("./agentic-pr-reconciler.cjs").verifyAutonomousMergeCandidate({
-    github, owner, repo, pullRequest: current, core, assignmentActorNodeId, serverUrl,
+    github, evidenceClient, owner, repo, pullRequest: current, core, assignmentActorNodeId, serverUrl,
   });
   if (!authorization.valid) {
     core.warning(`Exact-head merge stopped: ${authorization.reason}.`);

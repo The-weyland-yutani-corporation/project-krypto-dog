@@ -321,7 +321,7 @@ function controllerFixture() {
   });
   const onVerifiedMerge = jest.fn(async (_item: { number: number; headSha: string }) => undefined);
   return {
-    github, core, owner: "o", repo: "r", serverUrl: "https://github.com", pullRequest, issue, checks, files, reviews,
+    github, evidenceClient: github, core, owner: "o", repo: "r", serverUrl: "https://github.com", pullRequest, issue, checks, files, reviews,
     assignmentActorNodeId: assignmentActor.node_id, onVerifiedMerge,
     reconciliation: {
       github, core, autonomous: true, onVerifiedMerge,
@@ -392,22 +392,34 @@ describe("native closure guard across actual controller authorization and public
     },
   );
 
-  it("reconciles and publishes an owned no-association PR using each phase's credential", async () => {
+  it("publishes using workflow checks and receipts without publisher Checks or Actions access", async () => {
     const fixture = controllerFixture();
     fixture.pullRequest.title = "[ai-dev] Fixes #10";
     await reconciler.reconcileAgenticPullRequests(fixture.reconciliation);
     expect(fixture.onVerifiedMerge).toHaveBeenCalledWith({ number: 8, headSha: sha });
     const publisherGraphql = jest.fn(async (): Promise<unknown> => nativeEvidence());
+    const publisher = {
+      ...fixture.github, graphql: publisherGraphql,
+      rest: { issues: fixture.github.rest.issues, pulls: fixture.github.rest.pulls },
+      paginate: jest.fn(fixture.github.paginate.getMockImplementation()!),
+    };
+    fixture.github.paginate.mockClear();
+    fixture.github.rest.actions.downloadArtifact.mockClear();
     await mergeVerifiedHead({
-      ...fixture, github: { ...fixture.github, graphql: publisherGraphql },
+      ...fixture, github: publisher,
       pullRequest: { number: 8, head: { sha } },
     });
+    expect(fixture.github.paginate).toHaveBeenCalledWith("checks", {
+      owner: "o", repo: "r", ref: sha, filter: "all", per_page: 100,
+    });
+    expect(fixture.github.rest.actions.downloadArtifact.mock.calls.map(([args]) => args.artifact_id))
+      .toEqual(expect.arrayContaining([101, 102, 103]));
     expect(fixture.github.graphql).toHaveBeenCalledTimes(1);
     expect(publisherGraphql).toHaveBeenCalledTimes(2);
     expect(fixture.github.rest.pulls.get).toHaveBeenCalledTimes(2);
     const finalTargetRead = fixture.github.rest.pulls.get.mock.invocationCallOrder[1];
-    const finalReviewIndex = fixture.github.paginate.mock.calls.findLastIndex(([endpoint]) => endpoint === "reviews");
-    const finalReviewRead = fixture.github.paginate.mock.invocationCallOrder[finalReviewIndex];
+    const finalReviewIndex = publisher.paginate.mock.calls.findLastIndex(([endpoint]) => endpoint === "reviews");
+    const finalReviewRead = publisher.paginate.mock.invocationCallOrder[finalReviewIndex];
     const finalNativeRead = publisherGraphql.mock.invocationCallOrder[1];
     expect(publisherGraphql.mock.invocationCallOrder[0]).toBeLessThan(finalTargetRead);
     expect(finalTargetRead).toBeLessThan(finalReviewRead);
@@ -420,6 +432,27 @@ describe("native closure guard across actual controller authorization and public
     });
     expect(fixture.github.rest.actions.createWorkflowDispatch).not.toHaveBeenCalled();
   });
+
+  it.each(["missing", "denied", "wrong-head", "wrong-verdict"])(
+    "never retries %s workflow evidence with a publisher holding valid checks",
+    async (scenario) => {
+      const fixture = controllerFixture();
+      const workflow = controllerFixture();
+      if (scenario === "denied") workflow.github.paginate.mockRejectedValueOnce(new Error("Checks denied"));
+      if (scenario === "wrong-head") workflow.checks[0].head_sha = "f".repeat(40);
+      if (scenario === "wrong-verdict") workflow.checks[0].id += 100;
+      const publication = mergeVerifiedHead({
+        ...fixture, evidenceClient: scenario === "missing" ? undefined : workflow.github,
+      });
+      if (scenario === "missing") await expect(publication).rejects.toThrow("Workflow evidence client is required");
+      else if (scenario === "denied") await expect(publication).rejects.toThrow("Checks denied");
+      else await publication;
+      expect(fixture.github.paginate).not.toHaveBeenCalledWith("checks", expect.anything());
+      expect(fixture.github.rest.actions.downloadArtifact).not.toHaveBeenCalled();
+      expect(fixture.github.rest.pulls.merge).not.toHaveBeenCalled();
+      expect(fixture.github.rest.pulls.updateBranch).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["body-independent manual association", ""],
