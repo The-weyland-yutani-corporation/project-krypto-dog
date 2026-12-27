@@ -121,6 +121,10 @@
   initiating identity; another actor's rerun cannot inherit that authorization.
   Labeling an arbitrary PR never grants factory ownership. Publication repeats
   current claim, scope, review and receipt verification before the mutation.
+  The workflow identity reads exact-head checks, dispatch and verdict receipts,
+  and delivery evidence without fallback to the dedicated publisher. The
+  publisher rechecks ownership, pause state, review vetoes and closing links
+  with its own credential and performs the SHA-bound merge.
   GitHub branch protection remains effective. Forks are outside unattended
   same-repository delivery. Explicit review vetoes and emergency stops remain.
 - Reconciliation and the isolated merge publisher require native
