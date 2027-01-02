@@ -46,7 +46,7 @@ Framework instructions before the context
   });
 });
 
-describe.each(["qa-test-plan", "security-review"])("%s detector input provenance", (id) => {
+describe.each(["code-review", "qa-test-plan", "security-review"])("%s detector input provenance", (id) => {
   const lock = fs.readFileSync(path.join(root, ".github/workflows", `${id}.lock.yml`), "utf8");
   const { jobs } = parse(lock);
   const step = jobs.detection.steps.find((s: { id?: string }) => s.id === "review_context");
@@ -92,6 +92,10 @@ __GH_AW_MCP_CLI_SERVERS_LIST__
   }
 
   it("maps the actual actor after CLI expansion without copying the surrounding text into the proof", () => {
+    const restore = jobs.agent.steps.find((s: { name: string }) => s.name === "Restore trusted agent instructions");
+    expect(restore.env.REVIEW_CONTEXT_PR).toBe(
+      id === "code-review" ? "${{ github.event.pull_request.number || inputs.pr }}" : "${{ github.event.pull_request.number || inputs.target }}",
+    );
     expect(lock).not.toContain("{{#runtime-import .github/workflows/shared/review-context.md}}");
     const detector = jobs.detection.steps.find((s: { id?: string }) => s.id === "detection_agentic_execution");
     expect(detector.env.CUSTOM_PROMPT).toContain("${{ steps.review_context.outputs.fields }}");
@@ -103,6 +107,7 @@ __GH_AW_MCP_CLI_SERVERS_LIST__
   it("rejects changed detector inputs, substituted tool text and ambiguous actors", () => {
     expect(() => verify(system, { "prompt.txt": system })).toThrow("differ");
     expect(() => verify(system, { "prompt-template.txt": "other template" })).toThrow("differ");
+    expect(() => verify(system, { "prompt-import-tree.json": "[]" })).toThrow("differ");
     expect(() => verify(system.replace(cli, "other tools"))).toThrow("ambiguous");
     expect(() => verify(system.replace("reviewer", "other"))).toThrow("ambiguous");
     expect(() => verify(system.replace("reviewer", "reviewer\n- **actor**: other"))).toThrow("ambiguous");

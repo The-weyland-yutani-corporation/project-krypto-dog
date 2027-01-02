@@ -218,7 +218,7 @@ max-daily-ai-credits: 20000
 timeout-minutes: 25
 pre-agent-steps:
   - name: Wait for current maintenance PR CI
-    if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'agentic-automerge') }}
     uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
     with:
       script: |
@@ -245,17 +245,26 @@ pre-agent-steps:
             const { data: inventory } = await github.rest.actions.listJobsForWorkflowRunAttempt({
               ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
             });
-            if (inventory.jobs.length !== inventory.total_count || !gates.every((name) => {
+            if (inventory.jobs.length !== inventory.total_count) throw new Error("Incomplete maintenance CI inventory.");
+            const jobs = gates.map((name) => {
               const matches = inventory.jobs.filter((job) => job.name === name);
-              return matches.length === 1 && matches[0].head_sha === pr.head.sha &&
-                matches[0].run_id === run.id && matches[0].run_attempt === run.run_attempt &&
-                matches[0].status === "completed" && matches[0].conclusion === "success";
-            })) throw new Error("Missing successful exact-head CI jobs.");
+              const [job] = matches;
+              if (matches.length !== 1 || job.head_sha !== pr.head.sha ||
+                  job.run_id !== run.id || job.run_attempt !== run.run_attempt ||
+                  job.status !== "completed" || job.conclusion !== "success") {
+                throw new Error("Missing successful exact-head CI jobs.");
+              }
+              return { name, id: job.id, conclusion: job.conclusion };
+            });
             const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
             const requested = new Set(current.labels.map((item) => item.name));
             if (current.state !== "open" || current.draft || current.head.sha !== pr.head.sha ||
                 current.base.sha !== pr.base.sha || !requested.has("needs-qa") || requested.has(labels.autoMerge) ||
                 labels.mergeBlocking.some((name) => requested.has(name))) throw new Error("Maintenance PR changed during CI.");
+            require("node:fs").writeFileSync("/tmp/gh-aw/qa-ci.json", JSON.stringify({
+              pr: pr.number, base: pr.base.sha, head: pr.head.sha,
+              run: run.id, attempt: run.run_attempt, jobs,
+            }), { flag: "wx" });
             core.info(`Verified maintenance CI ${run.id}:${run.run_attempt} for ${pr.head.sha}.`);
             return;
           }
@@ -344,8 +353,19 @@ pull request.
   report an incomplete review and a failing check identifying the missing
   evidence. Missing local history is not an empty diff; do not invent a source
   defect or approve from workspace changes.
-- For PRs, inspect the implementation issue, acceptance criteria, diff, CI
-  status, tests, and retained evidence.
+- For PRs, inspect the implementation issue, acceptance criteria, diff, required
+  CI jobs, tests, and retained evidence.
+- On a maintenance PR (native `pull_request` event without `agentic-automerge`,
+  labeled or synchronized), first run `cat /tmp/gh-aw/qa-ci.json`. This is the
+  pre-agent verification of the required `ci.yml` jobs from the base policy.
+  Match the PR number, base and head to current GitHub metadata. Cite the run
+  ID, attempt and each job's name, ID and conclusion in the QA check summary.
+  Missing, stale, ambiguous, pending or unsuccessful required evidence fails QA.
+- For dispatched or enrolled PRs, verify the base policy's required CI contexts
+  (excluding the separate review check) on the exact head using the current
+  CI attempt. Never substitute another head or an earlier successful attempt.
+- Do not use the aggregate check rollup as CI evidence. Unrelated or optional
+  pending suites are not missing required CI and do not fail QA.
 - Recommend the smallest set of tests needed for confidence.
 - For every PR, call `create-pr-check` exactly once with the PR number, exact
   reviewed head SHA, conclusion, title, and summary.
