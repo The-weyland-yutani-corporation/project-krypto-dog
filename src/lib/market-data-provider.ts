@@ -1,3 +1,5 @@
+import { z } from "zod/v4";
+
 export type CandleRaw = [number, number, number, number, number, number];
 
 export interface FourHourCandle {
@@ -114,21 +116,20 @@ function normalizeRequestError(
 }
 
 function parseHourlyCandle(row: unknown, index: number): HourlyCandle {
-  if (!Array.isArray(row) || row.length < 6) {
+  if (!Array.isArray(row) || row.length !== 6 || !row.every(Number.isFinite)) {
     throw new MarketDataError(
       `Coinbase candle at index ${index} is not a six-value row`,
       "invalid-response",
     );
   }
 
-  const [timestamp, low, high, open, close, volume] = row.map(Number);
+  const [timestamp, low, high, open, close, volume] = row;
   const priceValues = [low, high, open, close];
   if (
     !Number.isInteger(timestamp) ||
     timestamp <= 0 ||
     timestamp % ONE_HOUR_SECONDS !== 0 ||
-    priceValues.some((value) => !Number.isFinite(value) || value <= 0) ||
-    !Number.isFinite(volume) ||
+    priceValues.some((value) => value <= 0) ||
     volume < 0 ||
     low > high ||
     open < low ||
@@ -152,48 +153,52 @@ function parseHourlyCandle(row: unknown, index: number): HourlyCandle {
   };
 }
 
-function aggregateFourHourCandles(
-  hourlyCandles: HourlyCandle[],
-): FourHourCandle[] {
-  if (hourlyCandles.length % 4 !== 0) {
+const positiveDecimal = z.string().regex(/^\d+(?:\.\d+)?$/)
+  .transform(Number).pipe(z.number().positive());
+const nativeResponse = z.object({
+  candles: z.tuple([z.object({
+    start: z.string(),
+    low: positiveDecimal,
+    high: positiveDecimal,
+    open: positiveDecimal,
+    close: positiveDecimal,
+    volume: positiveDecimal,
+  })]),
+});
+
+function verifiedNativeCandle(
+  payload: unknown,
+  start: number,
+  observed: HourlyCandle[],
+): FourHourCandle {
+  const parsed = nativeResponse.safeParse(payload);
+  if (!parsed.success) {
     throw new MarketDataError(
-      "Hourly candle count cannot form complete four-hour buckets",
-      "insufficient-data",
+      "Expected one valid native Coinbase four-hour candle",
+      "invalid-response",
     );
   }
-
-  const result: FourHourCandle[] = [];
-  for (let index = 0; index < hourlyCandles.length; index += 4) {
-    const group = hourlyCandles.slice(index, index + 4);
-    const expectedBucketStart =
-      Math.floor(group[0].timestampSeconds / FOUR_HOUR_SECONDS) *
-      FOUR_HOUR_SECONDS;
-
-    for (let offset = 0; offset < group.length; offset++) {
-      const expectedTimestamp =
-        expectedBucketStart + offset * ONE_HOUR_SECONDS;
-      if (group[offset].timestampSeconds !== expectedTimestamp) {
-        throw new MarketDataError(
-          `Incomplete four-hour candle beginning at ${new Date(
-            expectedBucketStart * 1000,
-          ).toISOString()}`,
-          "insufficient-data",
-        );
-      }
-    }
-
-    result.push({
-      startTime: new Date(expectedBucketStart * 1000),
-      endTime: new Date((expectedBucketStart + FOUR_HOUR_SECONDS) * 1000),
-      low: Math.min(...group.map((candle) => candle.low)),
-      high: Math.max(...group.map((candle) => candle.high)),
-      open: group[0].open,
-      close: group[group.length - 1].close,
-      volume: group.reduce((sum, candle) => sum + candle.volume, 0),
-    });
+  const [bar] = parsed.data.candles;
+  if (
+    bar.start !== String(start) ||
+    bar.open < bar.low || bar.open > bar.high ||
+    bar.close !== observed.at(-1)?.close ||
+    observed.some((hour) => hour.low < bar.low || hour.high > bar.high)
+  ) {
+    throw new MarketDataError(
+      "Native Coinbase four-hour candle conflicts with Exchange history",
+      "invalid-response",
+    );
   }
-
-  return result;
+  return {
+    startTime: new Date(start * 1000),
+    endTime: new Date((start + FOUR_HOUR_SECONDS) * 1000),
+    low: bar.low,
+    high: bar.high,
+    open: bar.open,
+    close: bar.close,
+    volume: bar.volume,
+  };
 }
 
 export function createCoinbaseMarketDataProvider(
@@ -339,6 +344,9 @@ export function createCoinbaseMarketDataProvider(
           candle.timestampSeconds >= cursor &&
           candle.timestampSeconds < chunkEnd
         ) {
+          if (rowsByTimestamp.has(candle.timestampSeconds)) {
+            throw new MarketDataError("Duplicate Coinbase hour", "invalid-response");
+          }
           rowsByTimestamp.set(candle.timestampSeconds, candle);
         }
       });
@@ -364,25 +372,49 @@ export function createCoinbaseMarketDataProvider(
       );
     }
 
-    const hourlyCandles: HourlyCandle[] = [];
+    const fourHourCandles: FourHourCandle[] = [];
     for (
-      let timestamp = windowStartSeconds;
-      timestamp < latestClosedEndSeconds;
-      timestamp += ONE_HOUR_SECONDS
+      let start = windowStartSeconds;
+      start < latestClosedEndSeconds;
+      start += FOUR_HOUR_SECONDS
     ) {
-      const candle = rowsByTimestamp.get(timestamp);
-      if (!candle) {
-        throw new MarketDataError(
-          `Coinbase candles are missing the hour beginning ${new Date(
-            timestamp * 1000,
-          ).toISOString()}`,
-          "insufficient-data",
-        );
+      const end = start + FOUR_HOUR_SECONDS;
+      const group: HourlyCandle[] = [];
+      for (let time = start; time < end; time += ONE_HOUR_SECONDS) {
+        const hour = rowsByTimestamp.get(time);
+        if (hour) group.push(hour);
       }
-      hourlyCandles.push(candle);
+      if (group.length !== 4) {
+        if (
+          rowsByTimestamp.size !== count * 4 - 1 ||
+          end === latestClosedEndSeconds ||
+          !rowsByTimestamp.has(start) ||
+          !rowsByTimestamp.has(end - ONE_HOUR_SECONDS)
+        ) {
+          throw new MarketDataError(
+            `Incomplete Coinbase bucket beginning ${new Date(start * 1000).toISOString()}`,
+            "insufficient-data",
+          );
+        }
+        const payload = await requestJson(
+          "https://api.coinbase.com/api/v3/brokerage/market/products/ETH-USD/candles" +
+            `?start=${start}&end=${end - 1}&granularity=FOUR_HOUR`,
+          "Coinbase native four-hour candle",
+        );
+        fourHourCandles.push(verifiedNativeCandle(payload, start, group));
+        continue;
+      }
+      fourHourCandles.push({
+        startTime: new Date(start * 1000),
+        endTime: new Date(end * 1000),
+        low: Math.min(...group.map((hour) => hour.low)),
+        high: Math.max(...group.map((hour) => hour.high)),
+        open: group[0].open,
+        close: group[3].close,
+        volume: group.reduce((sum, hour) => sum + hour.volume, 0),
+      });
     }
 
-    const fourHourCandles = aggregateFourHourCandles(hourlyCandles);
     if (fourHourCandles.length !== count) {
       throw new MarketDataError(
         `Expected ${count} complete four-hour candles, received ${fourHourCandles.length}`,
