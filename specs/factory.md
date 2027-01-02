@@ -53,9 +53,12 @@
   A cancelled run with no job inventory is still not proof of zero usage.
 - On a new head of an unblocked, non-draft, same-repository maintenance PR,
   existing QA and security requirements trigger fresh reviews without label
-  churn. QA waits for the native PR CI attempt and required jobs for that base
-  and head. These reviews validate rendered GitHub context before model execution
-  and keep strict detection before publication. QA and security also compare
+  churn. On both label and synchronize events, maintenance QA waits for the
+  native PR CI attempt and required jobs for that base and head. It cites
+  the verified run, attempt and job results, not the aggregate check rollup.
+  Unrelated pending suites do not fail QA or waive independent merge gates.
+  Code review, QA and security validate rendered GitHub context before model
+  execution and keep strict detection before publication. They also compare
   the detector's staged prompt, template and import tree with a separate copy
   of the original activation. The verifier locates the native actor after
   the compiler's tool-list expansion and supplies a field map, not a verdict.

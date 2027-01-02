@@ -28,6 +28,8 @@ permissions:
   issues: read
   checks: read
   copilot-requests: write
+imports:
+  - .github/workflows/shared/review-context.md
 tools:
   github:
     mode: gh-proxy
@@ -42,8 +44,6 @@ safe-outputs:
     target: "*"
     allowed: [needs-qa, security-review, trading-safety, docs-sync, ready-for-human-review]
     max: 5
-  threat-detection:
-    continue-on-error: false
   jobs:
     create-pr-check:
       description: Create the Agentic code review check on the reviewed PR head.
@@ -209,6 +209,7 @@ pre-agent-steps:
     if: ${{ github.event.pull_request || (github.event_name == 'workflow_dispatch' && inputs.head_sha != '') }}
     env:
       TRUSTED_WORKFLOW_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+      REVIEW_CONTEXT_PR: ${{ github.event.pull_request.number || inputs.pr }}
     run: |
       if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -f "${RUNNER_TEMP}/restore-review-instructions.cjs" ]; then
         node "${RUNNER_TEMP}/restore-review-instructions.cjs"

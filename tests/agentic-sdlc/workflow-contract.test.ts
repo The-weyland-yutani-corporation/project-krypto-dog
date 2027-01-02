@@ -309,14 +309,25 @@ describe("agentic SDLC workflow contracts", () => {
   it("waits for successful native CI on the maintenance head and rejects stale or partial evidence", async () => {
     const compiled = parse(read(".github/workflows/qa-test-plan.lock.yml"));
     const step = compiled.jobs.agent.steps.find((s: { name: string }) => s.name === "Wait for current maintenance PR CI");
-    const execute = new Function("github", "context", "core", "setTimeout", `return (async () => { ${step.with.script} })();`);
+    const eligible = new Function("github", "contains",
+      `return (${step.if.slice(3, -2).replaceAll("labels.*.name", "labels")});`);
+    const trigger = (event_name: string, action: string, labels = ["needs-qa"]) => eligible({
+      event_name, event: { action, pull_request: { labels } },
+    }, (items: string[], name: string) => items.includes(name));
+    expect(trigger("pull_request", "labeled")).toBe(true);
+    expect(trigger("pull_request", "synchronize")).toBe(true);
+    expect(trigger("pull_request", "labeled", ["needs-qa", "agentic-automerge"])).toBe(false);
+    expect(trigger("issues", "labeled")).toBe(false);
+    const execute = new Function("github", "context", "core", "setTimeout", "require", `return (async () => { ${step.with.script} })();`);
     const pr = { number: 8, head: { sha: "abc" }, base: { sha: "def" }, state: "open", draft: false, labels: [{ name: "needs-qa" }] };
     const run = { id: 42, event: "pull_request", path: ".github/workflows/ci.yml", run_attempt: 2,
       head_sha: "abc", head_repository: { id: 3 }, pull_requests: [pr], status: "completed", conclusion: "success" };
     const policy = read(".github/agentic-policy.json");
     const { merge } = JSON.parse(policy);
-    const jobs = merge.requiredContexts.filter((name: string) => name !== merge.reviewCheck).map((name: string) =>
-      ({ name, run_id: 42, run_attempt: 2, head_sha: "abc", status: "completed", conclusion: "success" }));
+    const jobs = merge.requiredContexts.filter((name: string) => name !== merge.reviewCheck).map((name: string, i: number) =>
+      ({ id: i + 1, name, run_id: 42, run_attempt: 2, head_sha: "abc", status: "completed", conclusion: "success" }));
+    const required = jobs.map(({ id, name, conclusion }: { id: number; name: string; conclusion: string }) => ({ id, name, conclusion }));
+    jobs.push({ ...jobs[0], id: 99, name: "Optional suite", status: "queued", conclusion: null });
     const actions = {
       listWorkflowRuns: jest.fn().mockResolvedValueOnce({ data: { total_count: 0, workflow_runs: [] } })
         .mockResolvedValue({ data: { total_count: 1, workflow_runs: [run] } }),
@@ -324,19 +335,32 @@ describe("agentic SDLC workflow contracts", () => {
     };
     const pulls = { get: jest.fn().mockResolvedValue({ data: pr }) };
     const repos = { getContent: jest.fn().mockResolvedValue({ data: { content: Buffer.from(policy).toString("base64") } }) };
+    const writeFileSync = jest.fn();
     const check = () => execute({ rest: { actions, pulls, repos } },
       { payload: { pull_request: pr, repository: { id: 3 } }, repo: { owner: "o", repo: "r" } },
-      { info: jest.fn() }, (done: () => void) => done());
+      { info: jest.fn() }, (done: () => void) => done(), () => ({ writeFileSync }));
     await expect(check()).resolves.toBeUndefined();
+    const [file, evidence] = writeFileSync.mock.calls[0];
+    expect(qaReview).toContain(`cat ${file}`);
+    expect(JSON.parse(evidence)).toEqual({ pr: 8, base: "def", head: "abc", run: 42, attempt: 2, jobs: required });
     expect(actions.listWorkflowRuns).toHaveBeenCalledTimes(2);
     pulls.get.mockResolvedValueOnce({ data: { ...pr, head: { sha: "new" } } });
     await expect(check()).rejects.toThrow("PR changed");
+    pulls.get.mockResolvedValueOnce({ data: { ...pr, base: { sha: "new" } } });
+    await expect(check()).rejects.toThrow("PR changed");
+    for (const change of [{ status: "queued", conclusion: null }, { conclusion: "failure" }]) {
+      actions.listJobsForWorkflowRunAttempt.mockResolvedValueOnce({
+        data: { total_count: jobs.length, jobs: [{ ...jobs[0], ...change }, ...jobs.slice(1)] },
+      });
+      await expect(check()).rejects.toThrow("exact-head CI jobs");
+    }
     jobs[0].run_attempt = 1;
     await expect(check()).rejects.toThrow("exact-head CI jobs");
     run.conclusion = "failure";
     await expect(check()).rejects.toThrow("did not pass");
     run.head_sha = "old";
     await expect(check()).rejects.toThrow("Timed out");
+    expect(writeFileSync).toHaveBeenCalledTimes(1);
   });
 
   it.each([
