@@ -61,7 +61,7 @@ describe("workflow frontmatter inventory", () => {
   });
 
   it("labels built-in-prompt workflows that declare no imports", () => {
-    expect(inventoryForWorkflow("code-review").imports).toEqual([
+    expect(inventoryForWorkflow("ci-doctor").imports).toEqual([
       "Built-in prompt",
     ]);
   });
